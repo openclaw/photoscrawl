@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tombstone archived assets that PhotoKit confirms are no longer in the library, so photos deleted and purged from Recently Deleted leave search; partial enumerations, fallback snapshots, limited access, and failed checks still leave assets live; thanks @mbelinky.
+
 ## 0.5.8 - 2026-11-26
 
 **Highlights:** Reject malformed place input and overflowing age filters, with refreshed CrawlKit and Go builds.
