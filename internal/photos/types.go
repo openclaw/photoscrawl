@@ -6,6 +6,13 @@ type Provider interface {
 	Snapshot(ctx context.Context, libraryPath string) (LibrarySnapshot, error)
 }
 
+// AbsenceChecker is a provider that can confirm which previously seen local
+// identifiers are no longer in the library. Crawl uses it as the explicit
+// deletion signal for archive assets an enumeration did not return.
+type AbsenceChecker interface {
+	ConfirmAbsent(ctx context.Context, localIdentifiers []string) ([]string, error)
+}
+
 type LibrarySnapshot struct {
 	LibraryPath         string         `json:"library_path"`
 	Provider            string         `json:"provider"`
