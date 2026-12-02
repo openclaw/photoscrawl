@@ -40,6 +40,9 @@ type CrawlResult struct {
 	QueuedForClassify     int    `json:"queued_for_classify"`
 	QueuedNeedsDownload   int    `json:"queued_needs_download"`
 	PreviouslySeenMissing int    `json:"previously_seen_missing"`
+	// AbsenceCheckError records why missing assets could not be checked;
+	// they stay live until a later crawl can confirm them.
+	AbsenceCheckError string `json:"absence_check_error,omitempty"`
 }
 
 func Crawl(ctx context.Context, paths Paths, opts CrawlOptions) (CrawlResult, error) {
@@ -90,6 +93,11 @@ func Crawl(ctx context.Context, paths Paths, opts CrawlOptions) (CrawlResult, er
 		startedAt:   startedAt,
 		completedAt: completedAt,
 	}
+	// Only the provider that produced this enumeration can confirm what it
+	// left out; a fallback snapshot from another provider checks nothing.
+	if checker, ok := opts.Provider.(photos.AbsenceChecker); ok && snapshot.Provider == "photokit" {
+		importer.absence = checker
+	}
 	if err := db.WithTx(ctx, importer.run); err != nil {
 		return CrawlResult{}, err
 	}
@@ -103,6 +111,7 @@ type crawlImporter struct {
 	libraryPath string
 	startedAt   time.Time
 	completedAt time.Time
+	absence     photos.AbsenceChecker
 	stmts       *crawlStatements
 	ftsRefresh  map[string]assetFTSRefresh
 	ftsOrder    []string
@@ -228,6 +237,11 @@ where source_library_id = ? and last_seen_snapshot_id <> ?
 		return fmt.Errorf("count missing seen assets: %w", err)
 	}
 	c.result.PreviouslySeenMissing = missing
+	if missing > 0 {
+		if err := c.tombstoneConfirmedAbsent(ctx, tx, sourceID, snapshotID); err != nil {
+			return err
+		}
+	}
 
 	cursor, err := state.NewCursorMapped(tx, state.CursorMapping{
 		Table:      "sync_state",
@@ -509,6 +523,84 @@ where asset_id = ?
 	queueID := stableID("classification_queue", assetID)
 	if _, err := c.stmts.queue.ExecContext(ctx, queueID, assetID, stableID("source_library", c.libraryPath), "deleted", "parent_asset_deleted", 0, c.completedAt.Format(time.RFC3339Nano), fingerprint); err != nil {
 		return fmt.Errorf("retire classification queue: %w", err)
+	}
+	return nil
+}
+
+// tombstoneConfirmedAbsent asks the provider about live PhotoKit assets this
+// enumeration did not return and tombstones only those it confirms are gone.
+// Missing from an enumeration alone never deletes: partial or failed
+// enumerations leave the archive untouched.
+func (c *crawlImporter) tombstoneConfirmedAbsent(ctx context.Context, tx *sql.Tx, sourceID, snapshotID string) error {
+	if c.absence == nil {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `
+select asset.id, asset.local_identifier, seen.source_fingerprint
+from crawl_seen_asset seen
+join asset on asset.id = seen.asset_id
+where seen.source_library_id = ? and seen.last_seen_snapshot_id <> ? and asset.deleted_at is null
+order by asset.id
+`, sourceID, snapshotID)
+	if err != nil {
+		return fmt.Errorf("load missing live assets: %w", err)
+	}
+	type missingAsset struct{ id, fingerprint string }
+	missing := map[string]missingAsset{}
+	var identifiers []string
+	for rows.Next() {
+		var id, identifier, fingerprint string
+		if err := rows.Scan(&id, &identifier, &fingerprint); err != nil {
+			rows.Close()
+			return err
+		}
+		if _, provider := recognizedAssetIdentifier(identifier); provider != "photokit" {
+			continue
+		}
+		missing[identifier] = missingAsset{id: id, fingerprint: fingerprint}
+		identifiers = append(identifiers, identifier)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(identifiers) == 0 {
+		return nil
+	}
+	absent, err := c.absence.ConfirmAbsent(ctx, identifiers)
+	if err != nil {
+		c.result.AbsenceCheckError = err.Error()
+		return nil
+	}
+	deletedAt := c.completedAt.Format(time.RFC3339Nano)
+	for _, identifier := range absent {
+		asset, ok := missing[identifier]
+		if !ok {
+			continue
+		}
+		tombstone := photos.Asset{LocalIdentifier: identifier, DeletedAt: deletedAt, DeletionSource: c.snapshot.Provider, DeletionReason: "absent_from_photos_library"}
+		if _, err := tx.ExecContext(ctx, `
+update asset set deleted_at = ?, deletion_source = ?, deletion_reason = ?
+where id = ? and deleted_at is null
+`, tombstone.DeletedAt, tombstone.DeletionSource, tombstone.DeletionReason, asset.id); err != nil {
+			return fmt.Errorf("tombstone absent asset %s: %w", asset.id, err)
+		}
+		if err := c.insertEvidence(ctx, tx, asset.id, "asset_tombstone", c.snapshot.Provider, "asset:"+identifier+"/tombstone:"+deletedAt, map[string]any{
+			"deleted_at":      tombstone.DeletedAt,
+			"deletion_source": tombstone.DeletionSource,
+			"deletion_reason": tombstone.DeletionReason,
+		}); err != nil {
+			return err
+		}
+		if err := c.tombstoneAssetSubordinates(ctx, tx, asset.id, asset.fingerprint, tombstone); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `delete from asset_fts where id = ?`, asset.id); err != nil {
+			return fmt.Errorf("remove absent asset from search: %w", err)
+		}
+		c.result.AssetsDeleted++
 	}
 	return nil
 }

@@ -250,7 +250,12 @@ Privacy & Security → Full Disk Access**, then rerun the import from the logged
 macOS session or its background worker.
 
 Crawls merge into the archive. An asset missing from a later enumeration stays
-live; only an explicit provider deletion signal creates a tombstone. Asset
+live; only an explicit provider deletion signal creates a tombstone. After a
+PhotoKit enumeration, `crawl` asks PhotoKit about the live assets it did not
+return and tombstones those PhotoKit confirms are gone (reason
+`absent_from_photos_library`), so photos deleted and then purged from Recently
+Deleted leave search. This needs full Photos access; with limited access, or
+when the check fails (`absence_check_error`), they stay live. Asset
 tombstones retain their reason and also tombstone archived resource rows such as
 derivatives and thumbnails. A later explicit live record restores the asset and
 the resources present in that record without discarding other archive history.

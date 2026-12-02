@@ -384,6 +384,35 @@ static NSDictionary *pcAssetDictionary(PHAsset *asset, NSArray *knownAlbums) {
   return entry;
 }
 
+static PHFetchOptions *pcLibraryFetchOptions(void) {
+  PHFetchOptions *options = [[PHFetchOptions alloc] init];
+  options.includeHiddenAssets = YES;
+  options.wantsIncrementalChangeDetails = NO;
+  options.includeAssetSourceTypes = PHAssetSourceTypeUserLibrary |
+      PHAssetSourceTypeCloudShared | PHAssetSourceTypeiTunesSynced;
+  if (@available(macOS 10.15, *)) {
+    options.includeAllBurstAssets = YES;
+  }
+  return options;
+}
+
+static char *pcCopyJSON(id object, NSString *what, char **errorOut) {
+  NSError *jsonError = nil;
+  NSData *data = [NSJSONSerialization dataWithJSONObject:object options:0 error:&jsonError];
+  if (data == nil) {
+    pcSetError(errorOut, [NSString stringWithFormat:@"encode %@: %@", what, jsonError.localizedDescription]);
+    return NULL;
+  }
+  char *json = malloc(data.length + 1);
+  if (json == NULL) {
+    pcSetError(errorOut, [NSString stringWithFormat:@"allocate %@", what]);
+    return NULL;
+  }
+  memcpy(json, data.bytes, data.length);
+  json[data.length] = '\0';
+  return json;
+}
+
 char *photoscrawl_photokit_snapshot(const char *libraryPath, char **errorOut) {
   @autoreleasepool {
     if (errorOut != NULL) {
@@ -408,14 +437,7 @@ char *photoscrawl_photokit_snapshot(const char *libraryPath, char **errorOut) {
         return NULL;
       }
 
-      PHFetchOptions *options = [[PHFetchOptions alloc] init];
-      options.includeHiddenAssets = YES;
-      options.wantsIncrementalChangeDetails = NO;
-      options.includeAssetSourceTypes = PHAssetSourceTypeUserLibrary |
-          PHAssetSourceTypeCloudShared | PHAssetSourceTypeiTunesSynced;
-      if (@available(macOS 10.15, *)) {
-        options.includeAllBurstAssets = YES;
-      }
+      PHFetchOptions *options = pcLibraryFetchOptions();
       options.sortDescriptors = @[
         [NSSortDescriptor sortDescriptorWithKey:@"creationDate" ascending:YES]
       ];
@@ -445,23 +467,55 @@ char *photoscrawl_photokit_snapshot(const char *libraryPath, char **errorOut) {
         @"library_path_note": @"PhotoKit enumerates the active system Photos library; this path is recorded as the requested source."
       };
       snapshot[@"assets"] = assets;
-
-      NSError *jsonError = nil;
-      NSData *data = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:&jsonError];
-      if (data == nil) {
-        pcSetError(errorOut, [NSString stringWithFormat:@"encode PhotoKit snapshot: %@", jsonError.localizedDescription]);
-        return NULL;
-      }
-      char *json = malloc(data.length + 1);
-      if (json == NULL) {
-        pcSetError(errorOut, @"allocate PhotoKit JSON snapshot");
-        return NULL;
-      }
-      memcpy(json, data.bytes, data.length);
-      json[data.length] = '\0';
-      return json;
+      return pcCopyJSON(snapshot, @"PhotoKit snapshot", errorOut);
     } @catch (NSException *exception) {
       pcSetError(errorOut, [NSString stringWithFormat:@"PhotoKit snapshot failed with %@: %@",
+          pcString(exception.name), pcString(exception.reason)]);
+      return NULL;
+    }
+  }
+}
+
+// photoscrawl_photokit_absent returns the JSON array of the given local
+// identifiers that PhotoKit no longer finds under the crawl's fetch options.
+char *photoscrawl_photokit_absent(const char *identifiersJSON, char **errorOut) {
+  @autoreleasepool {
+    if (errorOut != NULL) {
+      *errorOut = NULL;
+    }
+    @try {
+      PHAuthorizationStatus status = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
+      if (status != PHAuthorizationStatusAuthorized) {
+        pcSetError(errorOut, [NSString stringWithFormat:@"confirming deleted assets needs full Photos access; access is %@", pcAuthorizationStatus(status)]);
+        return NULL;
+      }
+      NSData *input = [NSData dataWithBytes:identifiersJSON length:strlen(identifiersJSON)];
+      NSError *jsonError = nil;
+      id decoded = [NSJSONSerialization JSONObjectWithData:input options:0 error:&jsonError];
+      if (![decoded isKindOfClass:[NSArray class]]) {
+        pcSetError(errorOut, [NSString stringWithFormat:@"decode asset identifiers: %@", pcString(jsonError.localizedDescription)]);
+        return NULL;
+      }
+      NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
+      for (id value in (NSArray *)decoded) {
+        if ([value isKindOfClass:[NSString class]]) {
+          [identifiers addObject:value];
+        }
+      }
+      NSMutableSet<NSString *> *present = [NSMutableSet set];
+      PHFetchResult<PHAsset *> *fetch = [PHAsset fetchAssetsWithLocalIdentifiers:identifiers options:pcLibraryFetchOptions()];
+      [fetch enumerateObjectsUsingBlock:^(PHAsset *asset, NSUInteger idx, BOOL *stop) {
+        [present addObject:pcString(asset.localIdentifier)];
+      }];
+      NSMutableArray<NSString *> *absent = [NSMutableArray array];
+      for (NSString *identifier in identifiers) {
+        if (![present containsObject:identifier]) {
+          [absent addObject:identifier];
+        }
+      }
+      return pcCopyJSON(absent, @"PhotoKit absent assets", errorOut);
+    } @catch (NSException *exception) {
+      pcSetError(errorOut, [NSString stringWithFormat:@"PhotoKit absence check failed with %@: %@",
           pcString(exception.name), pcString(exception.reason)]);
       return NULL;
     }

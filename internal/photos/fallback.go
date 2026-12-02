@@ -33,6 +33,16 @@ func (p FallbackProvider) Snapshot(ctx context.Context, libraryPath string) (Lib
 	return p.secondary(ctx, libraryPath, err)
 }
 
+// ConfirmAbsent asks the primary provider, the one whose enumeration Crawl
+// checks; without that capability nothing is confirmed absent.
+func (p FallbackProvider) ConfirmAbsent(ctx context.Context, localIdentifiers []string) ([]string, error) {
+	checker, ok := p.Primary.(AbsenceChecker)
+	if !ok {
+		return nil, nil
+	}
+	return checker.ConfirmAbsent(ctx, localIdentifiers)
+}
+
 func (p FallbackProvider) secondary(ctx context.Context, libraryPath string, primaryErr error) (LibrarySnapshot, error) {
 	if p.Secondary == nil {
 		if primaryErr != nil {
