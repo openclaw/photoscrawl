@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.9 - 2026-12-05
+
+**Highlights:** Remove deleted photos from archive search after PhotoKit confirms they are gone.
+
 - Tombstone archived assets that PhotoKit confirms are no longer in the library, so photos deleted and purged from Recently Deleted leave search; partial enumerations, fallback snapshots, limited access, and failed checks still leave assets live; thanks @mbelinky.
 
 ## 0.5.8 - 2026-11-26
