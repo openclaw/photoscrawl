@@ -236,8 +236,8 @@ func TestCrawlSkipsUnchangedAssetsAndRefreshesSearchForChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.AssetsChanged != 1 || result.AssetsUnchanged != 1 {
-		t.Fatalf("album change crawl = changed %d unchanged %d", result.AssetsChanged, result.AssetsUnchanged)
+	if result.AssetsChanged != 1 || result.AssetsUnchanged != 1 || result.QueuedForClassify != 1 {
+		t.Fatalf("album change crawl = changed %d unchanged %d queued %d", result.AssetsChanged, result.AssetsUnchanged, result.QueuedForClassify)
 	}
 	db, err = openArchiveStore(ctx, paths.Database)
 	if err != nil {
@@ -255,6 +255,86 @@ func TestCrawlSkipsUnchangedAssetsAndRefreshesSearchForChanges(t *testing.T) {
 	}
 	assertSearchCount(t, ctx, paths, "RenamedCollection", 1)
 	assertSearchCount(t, ctx, paths, "OriginalCollection", 0)
+
+	snapshot.Assets[0].Resources = append([]photos.Resource(nil), snapshot.Assets[0].Resources...)
+	for index := range snapshot.Assets[0].Resources {
+		resource := &snapshot.Assets[0].Resources[index]
+		resource.AvailableLocally = !resource.AvailableLocally
+		resource.NeedsDownload = !resource.AvailableLocally
+		resource.LocalPath = ""
+		resource.Availability = "icloud_only"
+		resource.FileSize = 1024
+	}
+	snapshot.Assets[0].Resources = append(snapshot.Assets[0].Resources, photos.Resource{
+		SourceIdentifier: "photos_library_package:fixture-preview",
+		Type:             "thumbnail",
+		LocalPath:        "/fixture/preview.jpg",
+		AvailableLocally: true,
+	})
+	provider.snapshot = snapshot
+	result, err = Crawl(ctx, paths, CrawlOptions{
+		LibraryPath: libraryPath,
+		Provider:    provider,
+		Now:         fixedClock("2026-08-12T08:40:00Z"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.AssetsChanged != 1 || result.QueuedForClassify != 0 {
+		t.Fatalf("locality-only crawl = changed %d queued %d", result.AssetsChanged, result.QueuedForClassify)
+	}
+	db, err = openArchiveStore(ctx, paths.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clearCrawlWriteAudit(t, db.DB())
+	if _, err := db.DB().ExecContext(ctx, `update crawl_seen_asset set content_fingerprint = '' where asset_id = ?`, firstID); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot.Assets[0].Resources[0].AvailableLocally = true
+	snapshot.Assets[0].Resources[0].NeedsDownload = false
+	snapshot.Assets[0].Resources[0].Availability = "local"
+	snapshot.Assets[0].Resources[0].LocalPath = "/fixture/original.jpg"
+	provider.snapshot = snapshot
+	result, err = Crawl(ctx, paths, CrawlOptions{
+		LibraryPath: libraryPath,
+		Provider:    provider,
+		Now:         fixedClock("2026-08-12T08:41:00Z"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.AssetsChanged != 1 || result.QueuedForClassify != 0 {
+		t.Fatalf("legacy locality-only crawl = changed %d queued %d", result.AssetsChanged, result.QueuedForClassify)
+	}
+
+	snapshot.Assets[0].ModificationDate = "2026-08-12T08:41:00Z"
+	provider.snapshot = snapshot
+	result, err = Crawl(ctx, paths, CrawlOptions{
+		LibraryPath: libraryPath,
+		Provider:    provider,
+		Now:         fixedClock("2026-08-12T08:42:00Z"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.AssetsChanged != 1 || result.QueuedForClassify != 1 {
+		t.Fatalf("content-change crawl = changed %d queued %d", result.AssetsChanged, result.QueuedForClassify)
+	}
+	db, err = openArchiveStore(ctx, paths.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedFTSRows = assetFTSRowIDs(t, db.DB(), firstID, secondID)
+	clearCrawlWriteAudit(t, db.DB())
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	snapshot.Assets[1].DeletionSource = "fixture-explicit-feed"
 	snapshot.Assets[1].DeletionReason = "trashed_in_photos_library"

@@ -271,6 +271,7 @@ func TestSchemaV6MigrationPreservesFTSRowsAndAddsQueryIndexes(t *testing.T) {
 `, `
   updated_at text not null
 `, 1)
+	v5Schema = strings.Replace(v5Schema, "  content_fingerprint text not null default '',\n", "", 1)
 	v5Schema = strings.Replace(v5Schema, `
 create table if not exists observation_fts_rowid (
   fts_rowid integer primary key,
@@ -320,8 +321,8 @@ create table if not exists observation_fts_rowid (
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != 6 {
-		t.Fatalf("schema version = %d, want 6", version)
+	if version != SchemaVersion {
+		t.Fatalf("schema version = %d, want %d", version, SchemaVersion)
 	}
 	var rows, mapped, mismatched int
 	if err := migrated.DB().QueryRowContext(ctx, `select count(*) from observation_fts`).Scan(&rows); err != nil {
@@ -356,6 +357,13 @@ where m.fts_rowid is null
 		if !columns[column] {
 			t.Fatalf("classification_queue missing %q", column)
 		}
+	}
+	columns, err = archiveTableColumns(ctx, migrated.DB(), "crawl_seen_asset")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !columns["content_fingerprint"] {
+		t.Fatal("crawl_seen_asset missing content_fingerprint")
 	}
 	plans := []struct {
 		name, query string
