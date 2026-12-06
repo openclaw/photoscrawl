@@ -21,6 +21,7 @@ type CrawlOptions struct {
 	LibraryPath string
 	Provider    photos.Provider
 	Now         func() time.Time
+	NewOnly     bool
 }
 
 type CrawlResult struct {
@@ -32,6 +33,8 @@ type CrawlResult struct {
 	AssetsNew             int    `json:"assets_new"`
 	AssetsChanged         int    `json:"assets_changed"`
 	AssetsUnchanged       int    `json:"assets_unchanged"`
+	AssetsSkipped         int    `json:"assets_skipped"`
+	NewOnly               bool   `json:"new_only"`
 	AssetsDeleted         int    `json:"assets_deleted"`
 	AssetsRestored        int    `json:"assets_restored"`
 	ResourcesSeen         int    `json:"resources_seen"`
@@ -92,10 +95,11 @@ func Crawl(ctx context.Context, paths Paths, opts CrawlOptions) (CrawlResult, er
 		libraryPath: absLibraryPath,
 		startedAt:   startedAt,
 		completedAt: completedAt,
+		newOnly:     opts.NewOnly,
 	}
 	// Only the provider that produced this enumeration can confirm what it
 	// left out; a fallback snapshot from another provider checks nothing.
-	if checker, ok := opts.Provider.(photos.AbsenceChecker); ok && snapshot.Provider == "photokit" {
+	if checker, ok := opts.Provider.(photos.AbsenceChecker); ok && snapshot.Provider == "photokit" && !opts.NewOnly {
 		importer.absence = checker
 	}
 	if err := db.WithTx(ctx, importer.run); err != nil {
@@ -111,6 +115,7 @@ type crawlImporter struct {
 	libraryPath string
 	startedAt   time.Time
 	completedAt time.Time
+	newOnly     bool
 	absence     photos.AbsenceChecker
 	stmts       *crawlStatements
 	ftsRefresh  map[string]assetFTSRefresh
@@ -127,12 +132,16 @@ func (c *crawlImporter) run(tx *sql.Tx) error {
 	ctx := c.ctx
 	sourceID := stableID("source_library", c.libraryPath)
 	snapshotID := stableID("crawl_snapshot", sourceID, c.completedAt.Format(time.RFC3339Nano), c.sourceFingerprint())
+	if c.newOnly {
+		snapshotID = stableID("crawl_snapshot", snapshotID, "new_only")
+	}
 
 	resourceCount, albumCount, locationCount := snapshotCounts(c.snapshot)
 	metadataJSON, err := jsonText(map[string]any{
 		"provider":             c.snapshot.Provider,
 		"authorization_status": c.snapshot.AuthorizationStatus,
 		"snapshot_metadata":    c.snapshot.Metadata,
+		"new_only":             c.newOnly,
 	})
 	if err != nil {
 		return err
@@ -147,7 +156,8 @@ on conflict(id) do update set
   snapshot_created_at = excluded.snapshot_created_at,
   photos_version = excluded.photos_version,
   metadata_json = excluded.metadata_json
-`, sourceID, c.libraryPath, "sqlite:crawl_snapshot/"+snapshotID, c.completedAt.Format(time.RFC3339Nano), c.snapshot.PhotosVersion, metadataJSON); err != nil {
+where not ?
+`, sourceID, c.libraryPath, "sqlite:crawl_snapshot/"+snapshotID, c.completedAt.Format(time.RFC3339Nano), c.snapshot.PhotosVersion, metadataJSON, c.newOnly); err != nil {
 		return fmt.Errorf("upsert source library: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -165,6 +175,7 @@ values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ResourcesSeen:        resourceCount,
 		AlbumMembershipsSeen: albumCount,
 		LocationsSeen:        locationCount,
+		NewOnly:              c.newOnly,
 	}
 	stmts, err := prepareCrawlStatements(ctx, tx)
 	if err != nil {
@@ -181,11 +192,15 @@ values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		if strings.TrimSpace(asset.LocalIdentifier) == "" {
 			continue
 		}
-		asset, deleted, err := c.normalizeAssetDeletion(asset)
+		assetID, canonicalIdentifier, err := identities.resolve(c.snapshot.Provider, asset)
 		if err != nil {
 			return err
 		}
-		assetID, canonicalIdentifier, err := identities.resolve(c.snapshot.Provider, asset)
+		if c.newOnly && identities.byID[assetID] != nil {
+			c.result.AssetsSkipped++
+			continue
+		}
+		asset, deleted, err := c.normalizeAssetDeletion(asset)
 		if err != nil {
 			return err
 		}
@@ -227,6 +242,11 @@ values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	}
 	if err := c.refreshFTS(ctx, tx); err != nil {
 		return err
+	}
+	// Discovery cannot advance full-refresh cursors or infer missing assets;
+	// retained fingerprints must let a later full crawl see deferred changes.
+	if c.newOnly {
+		return nil
 	}
 
 	var missing int

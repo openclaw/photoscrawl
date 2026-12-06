@@ -20,14 +20,15 @@ type assetIdentityResolver struct {
 	sourceID string
 	exact    map[string]*assetIdentityCandidate
 	byUUID   map[string][]*assetIdentityCandidate
+	byID     map[string]*assetIdentityCandidate
 }
 
 func newAssetIdentityResolver(ctx context.Context, tx *sql.Tx, sourceID string) (*assetIdentityResolver, error) {
 	r := &assetIdentityResolver{
 		sourceID: sourceID, exact: map[string]*assetIdentityCandidate{},
 		byUUID: map[string][]*assetIdentityCandidate{},
+		byID:   map[string]*assetIdentityCandidate{},
 	}
-	byID := map[string]*assetIdentityCandidate{}
 	rows, err := tx.QueryContext(ctx, `
 select a.id, a.local_identifier,
        coalesce(first.source_library_id = a.source_library_id
@@ -46,7 +47,6 @@ where a.source_library_id = ?`, sourceID)
 			rows.Close()
 			return nil, err
 		}
-		byID[candidate.id] = candidate
 		r.add(candidate)
 	}
 	if err := rows.Close(); err != nil {
@@ -72,7 +72,7 @@ where a.source_library_id = ? and e.evidence_kind in ('asset_metadata', 'asset_t
 		if err := rows.Scan(&assetID, &provider, &pointer, &kind); err != nil {
 			return nil, err
 		}
-		candidate := byID[assetID]
+		candidate := r.byID[assetID]
 		key, canonicalProvider := recognizedAssetIdentifier(candidate.identifier)
 		if key == "" || (provider != "photokit" && provider != "photos_sqlite_snapshot") {
 			continue
@@ -94,6 +94,7 @@ where a.source_library_id = ? and e.evidence_kind in ('asset_metadata', 'asset_t
 }
 
 func (r *assetIdentityResolver) add(candidate *assetIdentityCandidate) {
+	r.byID[candidate.id] = candidate
 	r.exact[candidate.identifier] = candidate
 	if key, _ := recognizedAssetIdentifier(candidate.identifier); key != "" {
 		r.byUUID[key] = append(r.byUUID[key], candidate)

@@ -140,13 +140,19 @@ insert into classification_queue(id, asset_id, source_library_id, state, reason,
 		if provider == "photokit" {
 			identifier += "/L0/001"
 		}
-		before := identityFixtureState(t, paths)
-		_, err := identityFixtureCrawl(t, paths, library, provider, i+1, identityFixtureAsset(provider, identifier))
-		if err == nil || !strings.Contains(err.Error(), "ambiguous asset identity") {
-			t.Fatalf("exact+alternate ambiguity = %v", err)
-		}
-		if after := identityFixtureState(t, paths); after != before {
-			t.Fatal("ambiguous crawl changed archive state")
+		for _, newOnly := range []bool{false, true} {
+			before := identityFixtureState(t, paths)
+			_, err := Crawl(context.Background(), paths, CrawlOptions{
+				LibraryPath: library, NewOnly: newOnly,
+				Provider: fakeProvider{snapshot: photos.LibrarySnapshot{Provider: provider, Assets: []photos.Asset{identityFixtureAsset(provider, identifier)}}},
+				Now:      fixedClock(fmt.Sprintf("2026-09-08T12:00:%02dZ", i+1)),
+			})
+			if err == nil || !strings.Contains(err.Error(), "ambiguous asset identity") {
+				t.Fatalf("exact+alternate ambiguity (new-only=%t) = %v", newOnly, err)
+			}
+			if after := identityFixtureState(t, paths); after != before {
+				t.Fatal("ambiguous crawl changed archive state")
+			}
 		}
 	}
 }

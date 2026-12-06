@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `crawl --new-only` to discover assets without changing existing metadata, classification, claims, or full-refresh state; thanks @yashiels.
+
 ## 0.5.9 - 2026-12-05
 
 **Highlights:** Remove deleted photos from archive search after PhotoKit confirms they are gone.
