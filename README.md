@@ -260,6 +260,21 @@ tombstones retain their reason and also tombstone archived resource rows such as
 derivatives and thumbnails. A later explicit live record restores the asset and
 the resources present in that record without discarding other archive history.
 
+Use `crawl --new-only` to discover new assets without refreshing existing ones.
+It imports new assets with their resources, evidence, and classification queue
+entries, but preserves all existing asset state, including active claims,
+fingerprints, deletions, and classification results. Existing assets without
+crawl history are also preserved; ambiguous provider aliases still fail closed.
+New tombstones are recorded without classification. Deletions and restorations
+of existing assets wait for a later full crawl.
+
+The result reports `new_only: true` and `assets_skipped`, and the saved snapshot
+is marked as discovery-only. This does not advance full-refresh cursors or
+`status`'s last-import time, update an existing library's snapshot pointer, or
+check absent assets. Run a normal `crawl` to apply deferred changes and refresh
+the library; discovery still enumerates provider metadata and does not reduce
+that provider work.
+
 `classify` drains that queue into evidence-backed local metadata observations.
 With `--local-model <model>`, it also sends image bytes to a local Ollama or
 OpenAI-compatible vision server and stores typed candidate

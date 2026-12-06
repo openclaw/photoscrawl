@@ -78,6 +78,11 @@ func TestCurationCLIImportsSyntheticPhotosLibrary(t *testing.T) {
 	if imported.Faces.FaceObservationsInserted != 2 || imported.Faces.FacesWithEyeState != 2 || imported.PhotoMetadata.DuplicateObservationsInserted != 1 {
 		t.Fatalf("imported signals: %#v", imported)
 	}
+	var discovery archive.CrawlResult
+	invoke(&discovery, "crawl", "--provider", "sqlite", "--library", library, "--new-only")
+	if !discovery.NewOnly || discovery.AssetsSkipped != 3 || discovery.AssetsNew != 0 || discovery.QueuedForClassify != 0 {
+		t.Fatalf("discovery CLI: %#v", discovery)
+	}
 	index := imported.SearchIndex
 	if index.Variant != "psi" || index.GroupsRead != 3 || index.GroupsResolved != 3 || index.GroupsUnresolved != 0 ||
 		index.VisualObservationsInserted != 3 || index.PersonFaceObservationsInserted != 1 || index.AssetsTouched != 1 ||
