@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add expiring private recovery reservations, cooperating workers and verified cleanup without changing ordinary queue selection; thanks @yashiels.
+
 - Make OpenAI-compatible completion budgets configurable (default 2048), retain typed finish/usage diagnostics, and omit provider error prose; thanks @yashiels.
 
 - Add a private, non-executable upload-plan manifest for explicit remote-model selections without model calls or queue changes; thanks @yashiels.

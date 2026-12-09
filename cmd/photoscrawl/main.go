@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/openclaw/crawlkit/output"
 	"github.com/openclaw/photoscrawl/internal/archive"
@@ -267,10 +268,37 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		return output.Write(os.Stdout, format, "upload_plan", result)
+	case "reserve-classification":
+		fs := newCommandFlags("reserve-classification", &paths)
+		ids := fs.String("ids-file", "", "explicit failed asset IDs")
+		destination := fs.String("output", "", "new private reservation manifest")
+		duration := fs.Duration("duration", 30*time.Minute, "reservation lifetime (at most 1h)")
+		format, err := fs.parse(args[1:], false)
+		if err != nil {
+			return err
+		}
+		result, err := archive.ReserveClassification(ctx, paths, archive.ReserveClassificationOptions{IDsFile: *ids, Output: *destination, Duration: *duration})
+		if err != nil {
+			return err
+		}
+		return output.Write(os.Stdout, format, "reservation", result)
+	case "release-classification":
+		fs := newCommandFlags("release-classification", &paths)
+		manifest := fs.String("reservation", "", "private reservation manifest to release")
+		format, err := fs.parse(args[1:], false)
+		if err != nil {
+			return err
+		}
+		count, err := archive.ReleaseClassificationReservation(ctx, paths, *manifest)
+		if err != nil {
+			return err
+		}
+		return output.Write(os.Stdout, format, "reservation_release", map[string]int64{"released": count})
 	case "classify":
 		fs := newCommandFlags("classify", &paths)
 		all := fs.Bool("all", false, "classify all pending assets")
 		limit := fs.Int("limit", 100, "max pending assets to classify")
+		reservation := fs.String("reservation", "", "classify only this private reserved cohort")
 		localModel := fs.String("local-model", "", "local vision model to use for content observations")
 		localModelAPI := fs.String("local-model-api", "", "local model API: ollama or openai")
 		localModelURL := fs.String("local-model-url", "", "local model endpoint URL")
@@ -302,6 +330,7 @@ func run(ctx context.Context, args []string) error {
 			LocalModelAPI:        *localModelAPI,
 			LocalModelURL:        *localModelURL,
 			LocalModelCompletion: completion,
+			ReservationFile:      *reservation,
 			AllowICloudDownloads: *allowICloud,
 		})
 		if err != nil {
@@ -503,7 +532,7 @@ func run(ctx context.Context, args []string) error {
 }
 
 func usage() error {
-	return output.UsageError{Err: errors.New("usage: photoscrawl [--version] <version|metadata|init|status|crawl|import-apple|plan-model-upload|classify|search|people|find|rank|junk|sheet|similar|forgotten|share-check|timeline|open|export|neighbors|evidence|place-context|place-context-raw|place-card|place-backfill|eval-card>")}
+	return output.UsageError{Err: errors.New("usage: photoscrawl [--version] <version|metadata|init|status|crawl|import-apple|plan-model-upload|reserve-classification|release-classification|classify|search|people|find|rank|junk|sheet|similar|forgotten|share-check|timeline|open|export|neighbors|evidence|place-context|place-context-raw|place-card|place-backfill|eval-card>")}
 }
 
 func findFlags(fs *commandFlags) *archive.FindOptions {

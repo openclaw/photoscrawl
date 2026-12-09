@@ -352,6 +352,44 @@ ambient proxies and redirects, bound request/response sizes, and preserve
 endpoint-scoped evidence with no unsuccessful provider prose. No unavailable
 entry may be promoted automatically and no media may be sent while planning.
 
+Reserved recovery is opt-in and uses the existing archive schema:
+
+```sh
+photoscrawl reserve-classification --ids-file /private/failed-assets.json --output /private/recovery.json --duration 30m --json
+photoscrawl classify --reservation /private/recovery.json --local-model example-model --local-model-api openai --json
+photoscrawl release-classification --reservation /private/recovery.json --json
+```
+
+Selection files and manifests use the same private local-storage rules as upload
+plans. The output parent must be an unsynced owner-private folder with trusted
+ancestors. The selection is a JSON string array or one ID per line.
+
+Reservation creation atomically selects 1–1,000 explicitly named failed or
+unavailable assets, rejects unknown/ambiguous IDs, duplicates and active claims, and writes a new owner-only manifest.
+It never replaces a file. Only workers given that manifest can claim its cohort;
+`--limit` and `--all` remain bounded by the cohort. A model is required. Reserved
+rows use separate pending/done states, so ordinary classifiers (including the
+released ordinary-lease selector for compatible schema-6 archives) cannot consume them. Schema and ordinary selection
+are unchanged. Use the current binary to manage reservations; older tools do not
+understand their lifecycle or report their counts as ordinary pending work.
+
+The default lifetime is 30 minutes; lifetimes are positive and at most one hour; there is no renewal. Cancellation
+returns unfinished claims to the reserved cohort, and completed attempts stay
+reserved until explicit release or expiry. Release is transactional, idempotent,
+and invalidates in-flight writers before returning the verified released count.
+Failed cleanup leaves the reservation in place. On expiry, the next current
+ordinary classifier releases completed states and restores unfinished failures;
+older classifiers alone do not perform that cleanup. A process crash can leave
+its claims unavailable until release or expiry. Changed-input recrawls invalidate
+the reservation for those inputs; stale worker results and later reservation
+cleanup cannot overwrite the new queue rows. Ordinary automatic retry cooldowns
+apply after failed rows are released.
+
+A worker that cannot read or download an image leaves its original failure
+available to the next reserved worker, without resetting the retry cooldown.
+Expiry during a run stops further claims and retains the counters and model-run
+record for work already committed; an already-expired manifest fails at startup.
+
 `neighbors` returns source-level adjacent assets only. It does not create trips,
 people, places, or clusters. Current reasons are deterministic archive facts:
 same burst id, same album id, same resource hash, nearby creation time, nearby
