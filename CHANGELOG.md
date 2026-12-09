@@ -2,13 +2,17 @@
 
 ## Unreleased
 
-- Add expiring private recovery reservations, cooperating workers and verified cleanup without changing ordinary queue selection; thanks @yashiels.
+## 0.6.0 - 2026-12-09
 
-- Make OpenAI-compatible completion budgets configurable (default 2048), retain typed finish/usage diagnostics, and omit provider error prose; thanks @yashiels.
+**Highlights:** Discover new photos without reprocessing existing assets, and recover failed classifications with private cooperating workers.
+
+- Add `crawl --new-only` to discover assets without changing existing metadata, classification, claims, or full-refresh state; thanks @yashiels.
+
+- Add expiring private recovery reservations, cooperating workers and verified cleanup without changing ordinary queue selection; thanks @yashiels.
 
 - Add a private, non-executable upload-plan manifest for explicit remote-model selections without model calls or queue changes; thanks @yashiels.
 
-- Add `crawl --new-only` to discover assets without changing existing metadata, classification, claims, or full-refresh state; thanks @yashiels.
+- Make OpenAI-compatible completion budgets configurable (default 2048), retain typed finish/usage diagnostics, and omit provider error prose; thanks @yashiels.
 
 ## 0.5.9 - 2026-12-05
 
