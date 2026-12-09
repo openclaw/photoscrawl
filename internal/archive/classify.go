@@ -27,6 +27,7 @@ const (
 )
 
 type ClassifyOptions struct {
+	ReservationFile      string
 	All                  bool
 	Limit                int
 	LocalModel           string
@@ -111,7 +112,19 @@ type visualObservation struct {
 	Confidence      float64
 }
 
-func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (ClassifyResult, error) {
+func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (result ClassifyResult, returnErr error) {
+	var reservation *RecoveryReservation
+	if opts.ReservationFile != "" {
+		if strings.TrimSpace(opts.LocalModel) == "" {
+			return ClassifyResult{}, errors.New("reserved classification requires --local-model")
+		}
+		value, err := loadRecoveryReservation(opts.ReservationFile, paths.Database)
+		if err != nil {
+			return ClassifyResult{}, err
+		}
+		reservation = &value
+	}
+
 	completion, err := opts.LocalModelCompletion.normalized()
 	if err != nil {
 		return ClassifyResult{}, err
@@ -119,6 +132,9 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (ClassifyR
 	now := opts.Now
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
+	}
+	if reservation != nil && !now().UTC().Before(reservation.ExpiresAt) {
+		return ClassifyResult{}, errors.New("classification reservation expired")
 	}
 	limit := opts.Limit
 	if opts.All {
@@ -130,7 +146,11 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (ClassifyR
 		limit = 1000
 	}
 
-	db, err := openArchiveStore(ctx, paths.Database)
+	open := openArchiveStore
+	if reservation != nil {
+		open = openRecoveryArchive
+	}
+	db, err := open(ctx, paths.Database)
 	if err != nil {
 		return ClassifyResult{}, err
 	}
@@ -139,9 +159,18 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (ClassifyR
 	if err != nil {
 		return ClassifyResult{}, err
 	}
-	defer releaseClassificationClaims(db.DB(), claimOwner)
+	if reservation != nil {
+		claimOwner = reservation.Owner + ":worker:" + claimOwner
+		defer func() {
+			if err := returnReservedClaims(db.DB(), *reservation, claimOwner); err != nil {
+				returnErr = errors.Join(returnErr, fmt.Errorf("return reserved claims: %w", err))
+			}
+		}()
+	} else {
+		defer releaseClassificationClaims(db.DB(), claimOwner)
+	}
 
-	result := ClassifyResult{
+	result = ClassifyResult{
 		Database:               paths.Database,
 		Classifier:             metadataClassifierSource,
 		ModelID:                metadataClassifierModelID,
@@ -168,13 +197,22 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (ClassifyR
 		result.ModelRunID = stableID("model_run", localModelClassifierSource, localModel, localModelPromptVersion, now().UTC().Format(time.RFC3339Nano))
 	}
 
+	if reservation == nil {
+		if err := db.WithTx(ctx, func(tx *sql.Tx) error { return expireClassificationReservations(ctx, tx, now().UTC()) }); err != nil {
+			return ClassifyResult{}, err
+		}
+	}
 	responseEndpoints := map[string]struct{}{}
 	claimedInputs := 0
 	for limit == 0 || claimedInputs < limit {
 		var input *classifyInput
 		err = db.WithTx(ctx, func(tx *sql.Tx) error {
 			var err error
-			input, err = claimClassifyInput(ctx, tx, claimOwner, now().UTC(), classifier != nil, classifier != nil && opts.AllowICloudDownloads)
+			if reservation != nil {
+				input, err = claimReservedInput(ctx, tx, *reservation, claimOwner, now().UTC())
+			} else {
+				input, err = claimClassifyInput(ctx, tx, claimOwner, now().UTC(), classifier != nil, classifier != nil && opts.AllowICloudDownloads)
+			}
 			return err
 		})
 		if err != nil {
@@ -186,6 +224,7 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (ClassifyR
 		claimedInputs++
 		var contentResult *localModelResult
 		var contentErr error
+		contentAttempted := false
 		imagePath, hasImage := input.contentImagePath()
 		temporaryPreview := ""
 		if classifier != nil && !hasImage && opts.AllowICloudDownloads && input.MediaType == "image" {
@@ -201,6 +240,7 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (ClassifyR
 		}
 		if classifier != nil && hasImage {
 			modelResult, err := classifier.classify(ctx, imagePath)
+			contentAttempted = modelResult.HTTPRequests > 0
 			result.LocalModelHTTPRequestAttempts += modelResult.HTTPRequests
 			result.LocalModelHTTPResponses += modelResult.HTTPResponses
 			if modelResult.Diagnostics.Usage != nil || modelResult.Diagnostics.FinishReason != "" {
@@ -215,12 +255,23 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (ClassifyR
 				contentResult = &modelResult
 			}
 		}
-
-		err := db.WithTx(ctx, func(tx *sql.Tx) error {
+		err := db.WithTx(ctx, func(tx *sql.Tx) (txErr error) {
+			applied := false
+			defer func() {
+				if txErr == nil && applied && reservation != nil {
+					txErr = preserveReservationResult(ctx, tx, *input, *reservation)
+				}
+			}()
 			current, err := lockCurrentClassificationClaim(ctx, tx, *input, now().UTC())
 			if err != nil || !current {
 				return err
 			}
+			if reservation != nil && !contentAttempted {
+				// Invocation cleanup returns unattempted failures to the cohort.
+				result.WaitingForLocalContent++
+				return nil
+			}
+			applied = true
 			observations := classifyFromMetadata(*input)
 			written, err := writeMetadataClassification(ctx, tx, *input, observations, now().UTC())
 			if err != nil {
