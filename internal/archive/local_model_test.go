@@ -3,6 +3,7 @@ package archive
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -56,7 +57,8 @@ func TestLocalModelTransportRevalidatesResolutionBeforeDial(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := classifier.classify(context.Background(), imagePath)
-	if err == nil || !strings.Contains(err.Error(), "loopback") {
+	var transportError *sanitizedTransportError
+	if !errors.As(err, &transportError) || !strings.Contains(transportError.Unwrap().Error(), "loopback") || err.Error() != "call local model: transport failed" {
 		t.Fatalf("error = %v", err)
 	}
 	if result.HTTPRequests != 1 || result.HTTPResponses != 0 || len(result.ResponseEndpoints) != 0 {
@@ -101,7 +103,8 @@ func TestLocalModelRedirectRejectsOffLoopbackTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := classifier.classify(context.Background(), writeModelTestImage(t))
-	if err == nil || !strings.Contains(err.Error(), "loopback") {
+	var transportError *sanitizedTransportError
+	if !errors.As(err, &transportError) || !strings.Contains(transportError.Unwrap().Error(), "loopback") || err.Error() != "call local model: transport failed" {
 		t.Fatalf("error = %v", err)
 	}
 	if result.HTTPRequests != 1 || result.HTTPResponses != 1 || len(result.ResponseEndpoints) != 1 || result.ResponseEndpoints[0] != redirect.URL+"/v1/chat/completions" {
@@ -135,7 +138,7 @@ func TestLocalModelMalformedResponsePreservesHTTPProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := classifier.classify(context.Background(), writeModelTestImage(t))
-	if err == nil || !strings.Contains(err.Error(), "did not return a JSON object") {
+	if err == nil || !strings.Contains(err.Error(), "malformed JSON") {
 		t.Fatalf("error = %v", err)
 	}
 	expectedEndpoint := server.URL + "/v1/chat/completions"

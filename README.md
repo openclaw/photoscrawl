@@ -295,6 +295,19 @@ Local-model endpoints must resolve entirely to loopback addresses. Redirects
 are checked under the same rule. Evidence records the actual response endpoint
 and that image bytes were transmitted over the loopback interface.
 
+OpenAI-compatible requests use a 2048-token completion budget. Set
+`--local-model-max-tokens` to a positive integer to override it; the flag takes
+precedence over `PHOTOSCRAWL_LOCAL_MODEL_MAX_TOKENS`. Invalid values fail before
+archive mutation. Ollama requests are unchanged. Provider-specific reasoning
+parameters are not sent. A larger budget is not a guarantee of completion.
+
+A `length` finish reason fails as truncation before parsing, even if the content
+looks complete. Finish reason and typed prompt/completion/total/reasoning token
+usage appear in classification output, model-run metadata and successful
+evidence. Unknown finish reasons are recorded as `unknown`. HTTP failures retain
+only status and typed usage; provider error prose and unsuccessful model output
+are never persisted. There are no automatic retries or parser salvage.
+
 `neighbors` returns source-level adjacent assets only. It does not create trips,
 people, places, or clusters. Current reasons are deterministic archive facts:
 same burst id, same album id, same resource hash, nearby creation time, nearby
