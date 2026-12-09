@@ -4,6 +4,8 @@
 
 - Make OpenAI-compatible completion budgets configurable (default 2048), retain typed finish/usage diagnostics, and omit provider error prose; thanks @yashiels.
 
+- Add a private, non-executable upload-plan manifest for explicit remote-model selections without model calls or queue changes; thanks @yashiels.
+
 - Add `crawl --new-only` to discover assets without changing existing metadata, classification, claims, or full-refresh state; thanks @yashiels.
 
 ## 0.5.9 - 2026-12-05

@@ -252,6 +252,21 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		return output.Write(os.Stdout, format, "import_apple", result)
+	case "plan-model-upload":
+		fs := newCommandFlags("plan-model-upload", &paths)
+		ids := fs.String("ids-file", "", "explicit asset IDs to preview")
+		model := fs.String("model", "", "exact proposed remote model ID")
+		endpoint := fs.String("endpoint", "", "proposed HTTPS OpenAI-compatible endpoint")
+		destination := fs.String("output", "", "new private manifest path (does not authorize upload)")
+		format, err := fs.parse(args[1:], false)
+		if err != nil {
+			return err
+		}
+		result, err := archive.PlanModelUpload(ctx, paths, archive.UploadPlanOptions{IDsFile: *ids, Model: *model, Endpoint: *endpoint, Output: *destination})
+		if err != nil {
+			return err
+		}
+		return output.Write(os.Stdout, format, "upload_plan", result)
 	case "classify":
 		fs := newCommandFlags("classify", &paths)
 		all := fs.Bool("all", false, "classify all pending assets")
@@ -488,7 +503,7 @@ func run(ctx context.Context, args []string) error {
 }
 
 func usage() error {
-	return output.UsageError{Err: errors.New("usage: photoscrawl [--version] <version|metadata|init|status|crawl|import-apple|classify|search|people|find|rank|junk|sheet|similar|forgotten|share-check|timeline|open|export|neighbors|evidence|place-context|place-context-raw|place-card|place-backfill|eval-card>")}
+	return output.UsageError{Err: errors.New("usage: photoscrawl [--version] <version|metadata|init|status|crawl|import-apple|plan-model-upload|classify|search|people|find|rank|junk|sheet|similar|forgotten|share-check|timeline|open|export|neighbors|evidence|place-context|place-context-raw|place-card|place-backfill|eval-card>")}
 }
 
 func findFlags(fs *commandFlags) *archive.FindOptions {

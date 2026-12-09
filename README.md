@@ -308,6 +308,50 @@ evidence. Unknown finish reasons are recorded as `unknown`. HTTP failures retain
 only status and typed usage; provider error prose and unsuccessful model output
 are never persisted. There are no automatic retries or parser salvage.
 
+`plan-model-upload` previews an explicit selection for a proposed HTTPS
+OpenAI-compatible endpoint without HTTP requests, credential reads, PhotoKit
+exports, or queue changes:
+
+```sh
+mkdir -m 700 "$HOME/photoscrawl-private"
+photoscrawl plan-model-upload --ids-file "$HOME/photoscrawl-private/selection.json" --model example-model --endpoint https://gateway.example/v1 --output "$HOME/photoscrawl-private/upload-plan.json" --json
+```
+
+On macOS, planning disables dataless-file materialization while inspecting images
+and removes inherited ACLs before writing the manifest. Selection files must be
+owner-private and contain a JSON string array or one asset ID per line. The
+destination parent must also belong to the invoking user and be owner-private.
+Its ancestors must be owned by the invoking user or root and must not allow
+non-sticky group/other writes. Staging and publication use the held directory.
+On macOS, ancestor ACLs that grant directory mutation are also rejected.
+Destinations under Desktop, Documents, iCloud Drive, CloudStorage, Dropbox and
+OneDrive are rejected. Choose an unsynced folder such as the example above;
+filesystem checks cannot detect every third-party or custom sync configuration.
+Network-backed stores are rejected before content reads. Linux proof builds
+allow ext, XFS, Btrfs, tmpfs and ramfs; other filesystems fail closed.
+On macOS, only ownership-enforcing APFS/HFS volumes are supported and extended
+ACLs are rejected.
+The new owner-only file binds the exact endpoint/model and each selected asset's
+source library, classification fingerprint, resource kind/path, size and SHA-256.
+It records a fixed upload/skipped/unavailable disposition for every selected ID;
+unknown or ambiguous IDs and duplicate aliases fail. Hidden, deleted and non-image
+assets are skipped. Only already-local JPEG/PNG regular files up to 16 MiB and
+16 megapixels that decode successfully are candidates; missing, malformed and
+unsupported files stay unavailable. Assets without a classification-input
+fingerprint also stay unavailable. The selection is limited to 1,000 IDs and
+the preview expires after one hour. Existing output files
+are never replaced. Keep the selection and manifest outside the repository.
+CLI output contains counts and the manifest path, not asset details.
+
+This first step is **not upload consent**: the version-1 manifest has
+`executable: false`, and no command accepts it for transmission. Direct remote
+classification remains disabled. A later execution contract must require this
+manifest plus explicit per-invocation consent, revalidate all bindings, read a
+bearer token only from a named environment variable or protected file, disable
+ambient proxies and redirects, bound request/response sizes, and preserve
+endpoint-scoped evidence with no unsuccessful provider prose. No unavailable
+entry may be promoted automatically and no media may be sent while planning.
+
 `neighbors` returns source-level adjacent assets only. It does not create trips,
 people, places, or clusters. Current reasons are deterministic archive facts:
 same burst id, same album id, same resource hash, nearby creation time, nearby
