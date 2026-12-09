@@ -1,0 +1,9 @@
+//go:build !darwin && !linux
+
+package archive
+
+import "errors"
+
+func verifyManifestAncestors(string) error {
+	return errors.New("private manifests are unsupported on this platform")
+}
