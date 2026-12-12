@@ -61,11 +61,14 @@ func (index LocalMediaIndex) Attach(snapshot *LibrarySnapshot) {
 			resource.Availability = "local"
 			resource.AvailableLocally = true
 			resource.NeedsDownload = false
-			if resource.FileSize == 0 {
-				resource.FileSize = candidate.Size
-			}
 			if resource.Metadata == nil {
 				resource.Metadata = map[string]any{}
+			}
+			if resource.FileSize == 0 {
+				resource.FileSize = candidate.Size
+				resource.Metadata["file_size_source"] = "photos_library_package"
+			} else if _, exists := resource.Metadata["file_size_source"]; !exists {
+				resource.Metadata["file_size_source"] = "provider"
 			}
 			resource.Metadata["local_path_class"] = candidate.Class
 			resource.Metadata["local_path_source"] = "photos_library_package"

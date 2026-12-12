@@ -55,6 +55,16 @@ func TestLocalMediaIndexRanksCandidatesAndAttachesPreferredPath(t *testing.T) {
 	if resource.Metadata["local_path_class"] != "derivative" {
 		t.Fatalf("metadata = %#v", resource.Metadata)
 	}
+	if resource.Metadata["file_size_source"] != "photos_library_package" {
+		t.Fatalf("derived size source = %#v", resource.Metadata)
+	}
+	snapshot.Assets[0].Resources[0].FileSize = 777
+	snapshot.Assets[0].Resources[0].Metadata = nil
+	index.Attach(&snapshot)
+	resource = snapshot.Assets[0].Resources[0]
+	if resource.FileSize != 777 || resource.Metadata["file_size_source"] != "provider" {
+		t.Fatalf("provider size = %#v", resource)
+	}
 }
 
 func TestAttachLocalMediaPathsAddsSyntheticResource(t *testing.T) {

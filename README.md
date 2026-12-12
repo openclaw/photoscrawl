@@ -34,7 +34,7 @@ photoscrawl --version
 ## Development
 
 Building from source requires Go 1.27.0 or later and the macOS SDK. The preferred
-build toolchain is Go 1.27.4, selected by the `toolchain` directive in `go.mod`.
+build toolchain is Go 1.27.5, selected by the `toolchain` directive in `go.mod`.
 Use the preferred toolchain for builds to include the latest standard-library
 security fixes; Go 1.27.0 remains the source compatibility minimum.
 
@@ -267,6 +267,21 @@ fingerprints, deletions, and classification results. Existing assets without
 crawl history are also preserved; ambiguous provider aliases still fail closed.
 New tombstones are recorded without classification. Deletions and restorations
 of existing assets wait for a later full crawl.
+
+Full crawls refresh local resource paths and availability without reclassifying
+unchanged content or resetting classification claims and recovery reservations.
+A separate classification-input fingerprint in the existing sync state ignores
+iCloud locality and package previews, while retaining metadata and content changes.
+Previously unavailable images become eligible when a local preview appears,
+after any active classification claim finishes. Failed iCloud downloads also
+become eligible when a local image appears; model failures retain their retry
+cooldown. Download flags track current locality without resetting queue state.
+Local metadata observations and their search entries refresh with that locality;
+saved model observations are preserved without another model call.
+Existing schema-6 archives need no migration: unchanged assets establish their
+baseline without reclassification. An asset that changed before its first new
+baseline is conservatively requeued once; modification dates alone cannot rule
+out metadata changes.
 
 The result reports `new_only: true` and `assets_skipped`, and the saved snapshot
 is marked as discovery-only. This does not advance full-refresh cursors or

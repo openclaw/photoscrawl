@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep classification results, claims, and recovery reservations when only iCloud locality changes; track stable classification input in existing sync state without an archive migration. Thanks @yashiels.
+
+- Update CrawlKit, SQLite and supporting dependencies, and build with Go 1.27.5 for standard-library security fixes while retaining the Go 1.27.0 and macOS 13 minimums.
+
 ## 0.6.0 - 2026-12-09
 
 **Highlights:** Discover new photos without reprocessing existing assets, and recover failed classifications with private cooperating workers.
