@@ -272,8 +272,19 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (result Cl
 				return nil
 			}
 			applied = true
-			observations := classifyFromMetadata(*input)
-			written, err := writeMetadataClassification(ctx, tx, *input, observations, now().UTC())
+			// A locality-only crawl can preserve this claim while changing paths.
+			// Derive availability from the current archive when committing metadata.
+			metadataInput := *input
+			metadataInput.Resources, err = loadClassifyResources(ctx, tx, input.AssetID)
+			if err != nil {
+				return err
+			}
+			metadataInput.NeedsDownload, err = classificationNeedsDownload(ctx, tx, input.AssetID)
+			if err != nil {
+				return err
+			}
+			observations := classifyFromMetadata(metadataInput)
+			written, err := writeMetadataClassification(ctx, tx, metadataInput, observations, now().UTC())
 			if err != nil {
 				return err
 			}
@@ -622,6 +633,22 @@ func classifyFromMetadata(input classifyInput) []visualObservation {
 }
 
 func writeMetadataClassification(ctx context.Context, tx *sql.Tx, input classifyInput, observations []visualObservation, classifiedAt time.Time) (int, error) {
+	written, err := writeMetadataObservations(ctx, tx, input, observations, classifiedAt)
+	if err != nil {
+		return written, err
+	}
+	state := "metadata_classified"
+	reason := "local_metadata_observations"
+	if !input.hasLocalContent() {
+		reason = "local_metadata_observations_waiting_for_content"
+	}
+	if err := updateClassificationQueue(ctx, tx, input.QueueID, state, reason, classifiedAt); err != nil {
+		return written, err
+	}
+	return written, nil
+}
+
+func writeMetadataObservations(ctx context.Context, tx *sql.Tx, input classifyInput, observations []visualObservation, classifiedAt time.Time) (int, error) {
 	if err := clearMetadataObservations(ctx, tx, input.AssetID); err != nil {
 		return 0, err
 	}
@@ -667,14 +694,6 @@ values (?, ?, ?, ?, ?, '{}', ?, ?, ?)
 		written++
 	}
 
-	state := "metadata_classified"
-	reason := "local_metadata_observations"
-	if !input.hasLocalContent() {
-		reason = "local_metadata_observations_waiting_for_content"
-	}
-	if err := updateClassificationQueue(ctx, tx, input.QueueID, state, reason, classifiedAt); err != nil {
-		return written, err
-	}
 	return written, nil
 }
 

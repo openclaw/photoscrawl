@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -187,6 +189,13 @@ values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	if err != nil {
 		return fmt.Errorf("load asset identities: %w", err)
 	}
+	cursor, err := state.NewCursorMapped(tx, state.CursorMapping{
+		Table: "sync_state", Source: "source", EntityType: "entity_type",
+		EntityID: "entity_id", Cursor: "cursor", SyncedAt: "synced_at",
+	})
+	if err != nil {
+		return err
+	}
 
 	for _, asset := range c.snapshot.Assets {
 		if strings.TrimSpace(asset.LocalIdentifier) == "" {
@@ -208,9 +217,18 @@ values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		if err != nil {
 			return err
 		}
-		previousFingerprint, previouslyDeleted, seenBefore, err := c.previousAssetState(ctx, sourceID, assetID)
+		contentFingerprint, err := classificationFingerprint(asset)
 		if err != nil {
 			return err
+		}
+		previousFingerprint, previousContent, previouslyDeleted, seenBefore, err := c.previousAssetState(ctx, sourceID, assetID)
+		if err != nil {
+			return err
+		}
+		if previousContent != contentFingerprint {
+			if err := cursor.Set(ctx, sourceID, "classification_input_v1", assetID, contentFingerprint); err != nil {
+				return err
+			}
 		}
 		switch {
 		case !seenBefore:
@@ -226,14 +244,34 @@ values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		if !deleted && previouslyDeleted {
 			c.result.AssetsRestored++
 		}
-		if seenBefore && previousFingerprint == fingerprint && previouslyDeleted == deleted {
+		sizeChanged := false
+		if !deleted {
+			sizeChanged, err = classificationResourceSizeChanged(ctx, tx, cursor, sourceID, assetID, asset)
+			if err != nil {
+				return err
+			}
+		}
+		if seenBefore && previousContent != "" && !sizeChanged && previousFingerprint == fingerprint && previouslyDeleted == deleted {
 			if err := c.upsertSeenAsset(ctx, tx, sourceID, assetID, snapshotID, fingerprint); err != nil {
 				return err
+			}
+			if !deleted {
+				if err := c.requeueAvailableContent(ctx, tx, assetID, fingerprint, asset); err != nil {
+					return err
+				}
 			}
 			identities.remember(assetID, canonicalIdentifier, c.snapshot.Provider, asset)
 			continue
 		}
-		needsClassification := !seenBefore || previousFingerprint != fingerprint || previouslyDeleted
+		needsClassification := !seenBefore || previouslyDeleted || previousContent != contentFingerprint
+		if seenBefore && !previouslyDeleted && previousContent == "" {
+			legacyFingerprint, err := assetFingerprintWithoutSizeProvenance(asset)
+			if err != nil {
+				return err
+			}
+			needsClassification = previousFingerprint != legacyFingerprint
+		}
+		needsClassification = needsClassification || sizeChanged
 		if err := c.upsertAsset(ctx, tx, sourceID, snapshotID, assetID, canonicalIdentifier, fingerprint, deleted, needsClassification, asset); err != nil {
 			return err
 		}
@@ -263,22 +301,71 @@ where source_library_id = ? and last_seen_snapshot_id <> ?
 		}
 	}
 
-	cursor, err := state.NewCursorMapped(tx, state.CursorMapping{
-		Table:      "sync_state",
-		Source:     "source",
-		EntityType: "entity_type",
-		EntityID:   "entity_id",
-		Cursor:     "cursor",
-		SyncedAt:   "synced_at",
-	})
-	if err != nil {
-		return err
-	}
 	if err := cursor.Set(ctx, c.snapshot.Provider, "source_library", sourceID, snapshotID); err != nil {
 		return err
 	}
 
 	return nil
+}
+
+func classificationResourceSizeChanged(ctx context.Context, tx *sql.Tx, cursor *state.CursorStore, sourceID, assetID string, asset photos.Asset) (bool, error) {
+	changed := false
+	for index, resource := range asset.Resources {
+		if resource.FileSize <= 0 || strings.HasPrefix(resource.SourceIdentifier, "photos_library_package:") {
+			continue
+		}
+		if !providerResourceSize(resource.Metadata) {
+			continue
+		}
+		resourceID, err := resolveResourceID(ctx, tx, assetID, strings.TrimSpace(resource.SourceIdentifier), index, resource)
+		if err != nil {
+			return false, err
+		}
+		var previousSize int64
+		previous, found, err := cursor.Get(ctx, sourceID, "classification_resource_size_v1", resourceID)
+		if err != nil {
+			return false, err
+		}
+		if found {
+			previousSize, err = strconv.ParseInt(previous.Cursor, 10, 64)
+			if err != nil {
+				return false, fmt.Errorf("read classification resource size: %w", err)
+			}
+		} else {
+			var sizeSource, pathSource string
+			evidenceID := stableID("evidence", assetID, "asset_resource", "asset:"+asset.LocalIdentifier+"/resource:"+resourceID)
+			err = tx.QueryRowContext(ctx, `
+select r.file_size, coalesce(json_extract(e.value_json, '$.metadata.file_size_source'), ''),
+       coalesce(json_extract(e.value_json, '$.metadata.local_path_source'), '')
+from asset_resource r left join evidence_ref e on e.id = ?
+where r.id = ? and r.deleted_at is null
+`, evidenceID, resourceID).Scan(&previousSize, &sizeSource, &pathSource)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return false, err
+			}
+			if !providerResourceSize(map[string]any{"file_size_source": sizeSource, "local_path_source": pathSource}) {
+				previousSize = 0
+			}
+		}
+		// Keep the last positive provider size across unknown/package-only crawls.
+		if previousSize > 0 && previousSize != resource.FileSize {
+			changed = true
+		}
+		if !found || previousSize != resource.FileSize {
+			if err := cursor.Set(ctx, sourceID, "classification_resource_size_v1", resourceID, strconv.FormatInt(resource.FileSize, 10)); err != nil {
+				return false, err
+			}
+		}
+	}
+	return changed, nil
+}
+
+func providerResourceSize(metadata map[string]any) bool {
+	if source, _ := metadata["file_size_source"].(string); source != "" {
+		return source == "provider"
+	}
+	// Older snapshots did not identify whether attachment filled an unknown size.
+	return metadata["local_path_source"] != "photos_library_package"
 }
 
 func (c *crawlImporter) upsertAsset(ctx context.Context, tx *sql.Tx, sourceID, snapshotID, assetID, canonicalIdentifier, fingerprint string, deleted, needsClassification bool, asset photos.Asset) error {
@@ -321,6 +408,13 @@ func (c *crawlImporter) upsertAsset(ctx context.Context, tx *sql.Tx, sourceID, s
 	}); err != nil {
 		return err
 	}
+	// Retain resource history, but clear obsolete package-local paths before
+	// restoring the files this snapshot actually found.
+	if !deleted {
+		if _, err := tx.ExecContext(ctx, `update asset_resource set local_path = '', available_locally = 0 where asset_id = ? and source_identifier glob 'photos_library_package:*'`, assetID); err != nil {
+			return fmt.Errorf("refresh package resource locality: %w", err)
+		}
+	}
 	for resourceIndex, resource := range asset.Resources {
 		if err := c.insertResource(ctx, tx, assetID, asset.LocalIdentifier, resourceIndex, resource, deleted, asset); err != nil {
 			return err
@@ -347,9 +441,78 @@ func (c *crawlImporter) upsertAsset(ctx context.Context, tx *sql.Tx, sourceID, s
 			if err := c.upsertClassifyQueue(ctx, tx, sourceID, assetID, fingerprint); err != nil {
 				return err
 			}
+		} else {
+			needsDownload, err := classificationNeedsDownload(ctx, tx, assetID)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `update classification_queue set needs_download = ? where asset_id = ?`, boolInt(needsDownload), assetID); err != nil {
+				return fmt.Errorf("refresh classification download availability: %w", err)
+			}
+			if err := c.refreshMetadataObservations(ctx, tx, assetID, asset, metadataJSON, needsDownload); err != nil {
+				return err
+			}
+			if err := c.requeueAvailableContent(ctx, tx, assetID, fingerprint, asset); err != nil {
+				return err
+			}
 		}
 	}
 	return c.upsertSeenAsset(ctx, tx, sourceID, assetID, snapshotID, fingerprint)
+}
+
+func (c *crawlImporter) refreshMetadataObservations(ctx context.Context, tx *sql.Tx, assetID string, asset photos.Asset, metadataJSON string, needsDownload bool) error {
+	var classified bool
+	if err := tx.QueryRowContext(ctx, `select exists(select 1 from evidence_ref where asset_id = ? and evidence_kind = 'classification_input' and source = ?)`, assetID, metadataClassifierSource).Scan(&classified); err != nil {
+		return err
+	}
+	if !classified {
+		return nil
+	}
+	input := classifyInput{
+		AssetID: assetID, MediaType: asset.MediaType, MediaSubtypes: asset.MediaSubtypes,
+		CreationDate: asset.CreationDate, Width: asset.Width, Height: asset.Height,
+		Favorite: asset.Favorite, Hidden: asset.Hidden, BurstIdentifier: asset.BurstIdentifier,
+		MetadataJSON: metadataJSON, NeedsDownload: needsDownload,
+	}
+	var err error
+	input.Resources, err = loadClassifyResources(ctx, tx, assetID)
+	if err != nil {
+		return err
+	}
+	input.Albums, err = loadClassifyAlbums(ctx, tx, assetID)
+	if err != nil {
+		return err
+	}
+	_, err = writeMetadataObservations(ctx, tx, input, classifyFromMetadata(input), c.completedAt)
+	return err
+}
+
+func (c *crawlImporter) requeueAvailableContent(ctx context.Context, tx *sql.Tx, assetID, fingerprint string, asset photos.Asset) error {
+	if asset.MediaType != "image" {
+		return nil
+	}
+	for _, resource := range asset.Resources {
+		path := strings.TrimSpace(resource.LocalPath)
+		if path == "" || !classifiableImagePath(path) {
+			continue
+		}
+		// Locality must not reset completed work or an unexpired worker claim.
+		result, err := tx.ExecContext(ctx, `
+update classification_queue
+set state = 'pending', reason = 'local_content_available', needs_download = 0,
+    updated_at = ?, input_fingerprint = ?, claim_owner = '', claim_expires_at = null
+where asset_id = ? and (state = 'content_unavailable'
+  or (state = 'content_failed' and reason glob 'download PhotoKit preview:*'))
+  and (claim_owner = '' or claim_expires_at is null or julianday(claim_expires_at) <= julianday(?))
+`, c.completedAt.Format(time.RFC3339Nano), fingerprint, assetID, c.completedAt.Format(time.RFC3339Nano))
+		if err != nil {
+			return fmt.Errorf("requeue newly available content: %w", err)
+		}
+		count, err := result.RowsAffected()
+		c.result.QueuedForClassify += int(count)
+		return err
+	}
+	return nil
 }
 
 func (c *crawlImporter) insertResource(ctx context.Context, tx *sql.Tx, assetID, localIdentifier string, resourceIndex int, resource photos.Resource, deleted bool, asset photos.Asset) error {
@@ -700,37 +863,10 @@ func (c *crawlImporter) upsertSeenAsset(ctx context.Context, tx *sql.Tx, sourceI
 }
 
 func (c *crawlImporter) upsertClassifyQueue(ctx context.Context, tx *sql.Tx, sourceID, assetID, fingerprint string) error {
-	hasLocalContent := false
-	needsDownload := false
-	rows, err := tx.QueryContext(ctx, `
-select available_locally, local_path, needs_download
-from asset_resource
-where asset_id = ? and deleted_at is null
-`, assetID)
+	needsDownload, err := classificationNeedsDownload(ctx, tx, assetID)
 	if err != nil {
-		return fmt.Errorf("load merged resources for classification queue: %w", err)
-	}
-	for rows.Next() {
-		var availableLocally, resourceNeedsDownload int
-		var localPath string
-		if err := rows.Scan(&availableLocally, &localPath, &resourceNeedsDownload); err != nil {
-			rows.Close()
-			return err
-		}
-		if availableLocally != 0 || strings.TrimSpace(localPath) != "" {
-			hasLocalContent = true
-		}
-		if resourceNeedsDownload != 0 {
-			needsDownload = true
-		}
-	}
-	if err := rows.Close(); err != nil {
 		return err
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	needsDownload = needsDownload && !hasLocalContent
 	queueID := stableID("classification_queue", assetID)
 	if _, err := c.stmts.queue.ExecContext(ctx, queueID, assetID, sourceID, "pending", "metadata_ingested", boolInt(needsDownload), c.completedAt.Format(time.RFC3339Nano), fingerprint); err != nil {
 		return fmt.Errorf("upsert classification queue: %w", err)
@@ -742,17 +878,52 @@ where asset_id = ? and deleted_at is null
 	return nil
 }
 
-func (c *crawlImporter) previousAssetState(ctx context.Context, sourceID, assetID string) (string, bool, bool, error) {
+func classificationNeedsDownload(ctx context.Context, tx *sql.Tx, assetID string) (bool, error) {
+	hasLocalContent := false
+	needsDownload := false
+	rows, err := tx.QueryContext(ctx, `
+select available_locally, local_path, needs_download
+from asset_resource
+where asset_id = ? and deleted_at is null
+`, assetID)
+	if err != nil {
+		return false, fmt.Errorf("load merged resources for classification queue: %w", err)
+	}
+	for rows.Next() {
+		var availableLocally, resourceNeedsDownload int
+		var localPath string
+		if err := rows.Scan(&availableLocally, &localPath, &resourceNeedsDownload); err != nil {
+			rows.Close()
+			return false, err
+		}
+		if availableLocally != 0 || strings.TrimSpace(localPath) != "" {
+			hasLocalContent = true
+		}
+		if resourceNeedsDownload != 0 {
+			needsDownload = true
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return false, err
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return needsDownload && !hasLocalContent, nil
+}
+
+func (c *crawlImporter) previousAssetState(ctx context.Context, sourceID, assetID string) (string, string, bool, bool, error) {
 	var fingerprint string
+	var contentFingerprint sql.NullString
 	var deletedAt sql.NullString
-	err := c.stmts.previousFingerprint.QueryRowContext(ctx, sourceID, assetID).Scan(&fingerprint, &deletedAt)
+	err := c.stmts.previousFingerprint.QueryRowContext(ctx, sourceID, assetID).Scan(&fingerprint, &contentFingerprint, &deletedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, false, nil
+		return "", "", false, false, nil
 	}
 	if err != nil {
-		return "", false, false, fmt.Errorf("read previous asset state: %w", err)
+		return "", "", false, false, fmt.Errorf("read previous asset state: %w", err)
 	}
-	return fingerprint, deletedAt.Valid, true, nil
+	return fingerprint, contentFingerprint.String, deletedAt.Valid, true, nil
 }
 
 func (c *crawlImporter) normalizeAssetDeletion(asset photos.Asset) (photos.Asset, bool, error) {
@@ -792,6 +963,78 @@ func snapshotCounts(snapshot photos.LibrarySnapshot) (resources, albums, locatio
 
 func assetFingerprint(asset photos.Asset) (string, error) {
 	data, err := json.Marshal(asset)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// Schema-6 archives predate size provenance. Adding it alone must not discard
+// completed classifications or active reservations while establishing a baseline.
+func assetFingerprintWithoutSizeProvenance(asset photos.Asset) (string, error) {
+	asset.Resources = append([]photos.Resource(nil), asset.Resources...)
+	for index := range asset.Resources {
+		resource := &asset.Resources[index]
+		if _, exists := resource.Metadata["file_size_source"]; !exists {
+			continue
+		}
+		metadata := make(map[string]any, len(resource.Metadata))
+		for key, value := range resource.Metadata {
+			if key != "file_size_source" {
+				metadata[key] = value
+			}
+		}
+		resource.Metadata = metadata
+	}
+	return assetFingerprint(asset)
+}
+
+// Local media can come and go without changing classification input. Keep the
+// complete fingerprint for archive refreshes and normalize only this one.
+func classificationFingerprint(asset photos.Asset) (string, error) {
+	resources := make([]string, 0, len(asset.Resources))
+	for _, resource := range asset.Resources {
+		if strings.HasPrefix(resource.SourceIdentifier, "photos_library_package:") {
+			continue
+		}
+		resource.LocalPath, resource.Availability = "", ""
+		resource.FileSize = 0
+		resource.AvailableLocally, resource.NeedsDownload = false, false
+		metadata := make(map[string]any, len(resource.Metadata))
+		for key, value := range resource.Metadata {
+			switch key {
+			case "local_availability_raw", "remote_availability_raw", "local_path_class", "local_path_source", "file_size_source":
+				continue
+			}
+			metadata[key] = value
+		}
+		if len(metadata) == 0 {
+			metadata = nil
+		}
+		resource.Metadata = metadata
+		data, err := json.Marshal(resource)
+		if err != nil {
+			return "", err
+		}
+		resources = append(resources, string(data))
+	}
+	albums := make([]string, 0, len(asset.Albums))
+	for _, album := range asset.Albums {
+		data, err := json.Marshal(album)
+		if err != nil {
+			return "", err
+		}
+		albums = append(albums, string(data))
+	}
+	sort.Strings(resources)
+	sort.Strings(albums)
+	asset.Resources, asset.Albums = nil, nil
+	data, err := json.Marshal(struct {
+		Asset     photos.Asset
+		Resources []string
+		Albums    []string
+	}{asset, resources, albums})
 	if err != nil {
 		return "", err
 	}

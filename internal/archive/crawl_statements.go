@@ -37,9 +37,11 @@ func prepareCrawlStatements(ctx context.Context, tx *sql.Tx) (*crawlStatements, 
 		query  string
 	}{
 		{&stmts.previousFingerprint, `
-select seen.source_fingerprint, asset.deleted_at
+select seen.source_fingerprint, content.cursor, asset.deleted_at
 from crawl_seen_asset seen
 join asset on asset.id = seen.asset_id
+left join sync_state content on content.source = seen.source_library_id
+  and content.entity_type = 'classification_input_v1' and content.entity_id = seen.asset_id
 where seen.source_library_id = ? and seen.asset_id = ?
 `},
 		{&stmts.assetLive, `
