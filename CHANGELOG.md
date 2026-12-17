@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse time zone lookups within each similar-photo search and day ranking so large sets of photos need fewer calendar conversions.
+
 - Keep classification results, claims, and recovery reservations when only iCloud locality changes; track stable classification input in existing sync state without an archive migration. Thanks @yashiels.
 
 - Update CrawlKit, SQLite and supporting dependencies, and build with Go 1.27.5 for standard-library security fixes while retaining the Go 1.27.0 and macOS 13 minimums.
