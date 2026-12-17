@@ -592,6 +592,7 @@ func groupRank(as []fullAsset, s signals, o RankOptions) (RankResult, error) {
 	if g != "none" && g != "burst" && g != "time" && g != "day" {
 		return RankResult{}, errors.New("group must be none, burst, time, or day")
 	}
+	locations := assetLocations{}
 	buckets := [][]fullAsset{}
 	if g == "none" {
 		buckets = append(buckets, as)
@@ -618,6 +619,7 @@ func groupRank(as []fullAsset, s signals, o RankOptions) (RankResult, error) {
 			return as[i].ID < as[j].ID
 		})
 		var cur []fullAsset
+		var previousDay string
 		for _, a := range as {
 			if !a.hasCreationDate() {
 				if len(cur) > 0 {
@@ -627,7 +629,14 @@ func groupRank(as []fullAsset, s signals, o RankOptions) (RankResult, error) {
 				buckets = append(buckets, []fullAsset{a})
 				continue
 			}
-			split := len(cur) > 0 && (g == "day" && dayKey(cur[len(cur)-1]) != dayKey(a) || g == "time" && a.created.Sub(cur[len(cur)-1].created) > time.Duration(defaultInt(o.GapSeconds, 90))*time.Second)
+			split := false
+			if g == "day" {
+				day := locations.dayKey(a)
+				split = len(cur) > 0 && previousDay != day
+				previousDay = day
+			} else if len(cur) > 0 {
+				split = a.created.Sub(cur[len(cur)-1].created) > time.Duration(defaultInt(o.GapSeconds, 90))*time.Second
+			}
 			if split {
 				buckets = append(buckets, cur)
 				cur = nil
@@ -648,7 +657,7 @@ func groupRank(as []fullAsset, s signals, o RankOptions) (RankResult, error) {
 		if len(b) == 0 {
 			continue
 		}
-		rg := RankGroup{Key: groupKey(g, earliestAsset(b)), BestID: b[0].ID, Assets: []RankAsset{}}
+		rg := RankGroup{Key: locations.groupKey(g, earliestAsset(b)), BestID: b[0].ID, Assets: []RankAsset{}}
 		for _, a := range b {
 			rg.Assets = append(rg.Assets, rankAsset(a, s, o.People))
 		}
@@ -1265,16 +1274,27 @@ func keeperBefore(a, b fullAsset, s signals) bool {
 	}
 	return a.ID < b.ID
 }
-func dayKey(a fullAsset) string {
-	l := time.UTC
-	if a.tz != "" {
-		if z, e := time.LoadLocation(a.tz); e == nil {
-			l = z
-		}
+
+func assetLocation(name string) *time.Location {
+	location, err := time.LoadLocation(name)
+	if err != nil {
+		return time.UTC
 	}
-	return a.created.In(l).Format("2006-01-02")
+	return location
 }
-func groupKey(g string, a fullAsset) string {
+
+type assetLocations map[string]*time.Location
+
+func (locations assetLocations) dayKey(a fullAsset) string {
+	location := locations[a.tz]
+	if location == nil {
+		location = assetLocation(a.tz)
+		locations[a.tz] = location
+	}
+	return a.created.In(location).Format(time.DateOnly)
+}
+
+func (locations assetLocations) groupKey(g string, a fullAsset) string {
 	if g == "burst" {
 		if a.burst != "" {
 			return a.burst
@@ -1285,7 +1305,7 @@ func groupKey(g string, a fullAsset) string {
 		if !a.hasCreationDate() {
 			return "asset:" + a.ID
 		}
-		return dayKey(a)
+		return locations.dayKey(a)
 	}
 	if g == "time" {
 		if !a.hasCreationDate() {

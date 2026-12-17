@@ -139,8 +139,9 @@ func Similar(ctx context.Context, paths Paths, opts SimilarOptions) (SimilarResu
 	}
 	assetByID := make(map[string]fullAsset, len(assets))
 	eligibleFeatures := make(map[string]map[string]similarFeature, len(assets))
+	include := similarAssetFilter(seed, excluded, opts.IncludeSameEvent)
 	for _, asset := range assets {
-		if !includeSimilarAssetCandidate(seed, asset, excluded, opts.IncludeSameEvent) {
+		if !include(asset) {
 			continue
 		}
 		assetByID[asset.ID] = asset
@@ -610,15 +611,22 @@ func loadSimilarSignals(ctx context.Context, db *sql.DB, ids []string) (signals,
 	return s, nil
 }
 
-func includeSimilarAssetCandidate(seed, candidate fullAsset, excluded map[string]bool, includeSameEvent bool) bool {
-	if candidate.ID == seed.ID || candidate.MediaType != "image" || candidate.hidden != 0 || excludedMatch(candidate, excluded) {
-		return false
+func similarAssetFilter(seed fullAsset, excluded map[string]bool, includeSameEvent bool) func(fullAsset) bool {
+	var location *time.Location
+	var year, day int
+	var month time.Month
+	if !includeSameEvent && seed.hasCreationDate() {
+		location = assetLocation(seed.tz)
+		year, month, day = seed.created.In(location).Date()
 	}
-	if !includeSameEvent {
-		if seed.burst != "" && candidate.burst == seed.burst {
+	return func(candidate fullAsset) bool {
+		if candidate.ID == seed.ID || candidate.MediaType != "image" || candidate.hidden != 0 || excludedMatch(candidate, excluded) {
 			return false
 		}
-		if seed.hasCreationDate() && candidate.hasCreationDate() {
+		if !includeSameEvent && seed.burst != "" && candidate.burst == seed.burst {
+			return false
+		}
+		if location != nil && candidate.hasCreationDate() {
 			delta := candidate.created.Sub(seed.created)
 			if delta < 0 {
 				delta = -delta
@@ -626,21 +634,13 @@ func includeSimilarAssetCandidate(seed, candidate fullAsset, excluded map[string
 			if delta <= similarEventWindow {
 				return false
 			}
-			location := time.UTC
-			if seed.tz != "" {
-				if candidateLocation, err := time.LoadLocation(seed.tz); err == nil {
-					location = candidateLocation
-				}
-			}
-			if candidate.created.In(location).Format("2006-01-02") == seed.created.In(location).Format("2006-01-02") {
+			y, m, d := candidate.created.In(location).Date()
+			if y == year && m == month && d == day {
 				return false
 			}
 		}
+		return !isScreenshotSubtype(candidate.subtypes)
 	}
-	if isScreenshotSubtype(candidate.subtypes) {
-		return false
-	}
-	return true
 }
 
 func includeSimilarSignalCandidate(candidate fullAsset, signalSet signals) bool {
