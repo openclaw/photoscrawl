@@ -1,11 +1,13 @@
 package archive
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -26,6 +28,7 @@ type TimelineResult struct {
 }
 
 type TimelineObservation struct {
+	captured              time.Time
 	AssetID               string          `json:"asset_id"`
 	LocationObservationID string          `json:"location_observation_id,omitempty"`
 	SourceRef             string          `json:"source_ref"`
@@ -71,6 +74,8 @@ func Timeline(ctx context.Context, paths Paths, opts TimelineOptions) (TimelineR
 	if opts.IncludeUnlocated {
 		locationJoin = "left join location_observation on location_observation.asset_id = asset.id"
 	}
+	// SQLite rounds dates to milliseconds. Let it narrow the scan, then
+	// enforce the exact half-open interval and order using capture instants.
 	rows, err := db.DB().QueryContext(ctx, `
 select asset.id, location_observation.id, asset.creation_date, asset.media_type,
        coalesce(cast(json_extract(asset.metadata_json, '$.source_type') as integer), 0),
@@ -80,19 +85,19 @@ select asset.id, location_observation.id, asset.creation_date, asset.media_type,
          where album_membership.asset_id = asset.id
        ), '[]'),
        location_observation.latitude, location_observation.longitude,
-       location_observation.horizontal_accuracy
+       location_observation.horizontal_accuracy,
+       strftime('%Y-%m-%dT%H:%M:%fZ', asset.creation_date)
 from asset
 `+locationJoin+`
 where asset.deleted_at is null
-  and julianday(asset.creation_date) >= julianday(?)
-  and julianday(asset.creation_date) < julianday(?)
+  and julianday(asset.creation_date) >= julianday(?) - (1.0 / 86400.0)
+  and julianday(asset.creation_date) <= julianday(?) + (1.0 / 86400.0)
   and not exists (
     select 1
     from classification_queue
     where classification_queue.asset_id = asset.id
       and classification_queue.state = 'deleted'
   )
-order by julianday(asset.creation_date), asset.creation_date, asset.id, location_observation.id
 `, fromText, toText)
 	if err != nil {
 		return TimelineResult{}, fmt.Errorf("query photo timeline: %w", err)
@@ -103,7 +108,7 @@ order by julianday(asset.creation_date), asset.creation_date, asset.id, location
 	for rows.Next() {
 		var observation TimelineObservation
 		var locationID sql.NullString
-		var albumsJSON string
+		var albumsJSON, sqliteDate string
 		var latitude, longitude, accuracy sql.NullFloat64
 		if err := rows.Scan(
 			&observation.AssetID,
@@ -115,8 +120,20 @@ order by julianday(asset.creation_date), asset.creation_date, asset.id, location
 			&latitude,
 			&longitude,
 			&accuracy,
+			&sqliteDate,
 		); err != nil {
 			return TimelineResult{}, err
+		}
+		observation.captured, err = time.Parse(time.RFC3339Nano, strings.TrimSpace(observation.CreatedAt))
+		if err != nil {
+			// Keep dates accepted by SQLite in older archives.
+			observation.captured, err = time.Parse(time.RFC3339Nano, sqliteDate)
+			if err != nil {
+				return TimelineResult{}, fmt.Errorf("parse timeline date: %w", err)
+			}
+		}
+		if observation.captured.Before(from) || !observation.captured.Before(to) {
+			continue
 		}
 		if err := json.Unmarshal([]byte(albumsJSON), &observation.Albums); err != nil {
 			return TimelineResult{}, fmt.Errorf("decode timeline albums: %w", err)
@@ -141,6 +158,10 @@ order by julianday(asset.creation_date), asset.creation_date, asset.id, location
 	if err := rows.Err(); err != nil {
 		return TimelineResult{}, err
 	}
+	slices.SortFunc(result.Observations, func(a, b TimelineObservation) int {
+		return cmp.Or(a.captured.Compare(b.captured), cmp.Compare(a.CreatedAt, b.CreatedAt),
+			cmp.Compare(a.AssetID, b.AssetID), cmp.Compare(a.LocationObservationID, b.LocationObservationID))
+	})
 	result.Count = len(result.Observations)
 	return result, nil
 }

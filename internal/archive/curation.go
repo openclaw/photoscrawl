@@ -559,60 +559,57 @@ func compareQuality(a, b fullAsset, s signals, people []string) int {
 	return compareNewest(a, b)
 }
 
+func groupByTimeGap(assets []fullAsset, gap time.Duration) [][]fullAsset {
+	sort.SliceStable(assets, func(i, j int) bool { return earlierAsset(assets[i], assets[j]) })
+	var groups [][]fullAsset
+	start := 0
+	for i, asset := range assets {
+		// Undated assets sort last and each gets its own group.
+		if i > 0 && (!asset.hasCreationDate() || asset.created.Sub(assets[i-1].created) > gap) {
+			groups = append(groups, assets[start:i:i])
+			start = i
+		}
+	}
+	if start < len(assets) {
+		groups = append(groups, assets[start:])
+	}
+	return groups
+}
+
 func groupRank(as []fullAsset, s signals, o RankOptions) (RankResult, error) {
 	g := o.Group
 	if g == "" {
 		g = "none"
 	}
-	if g != "none" && g != "burst" && g != "time" && g != "day" {
-		return RankResult{}, errors.New("group must be none, burst, time, or day")
-	}
 	locations := assetLocations{}
-	buckets := [][]fullAsset{}
-	if g == "none" {
+	var buckets [][]fullAsset
+	switch g {
+	case "none":
 		buckets = append(buckets, as)
-	} else if g == "burst" {
-		m := map[string][]fullAsset{}
-		for _, a := range as {
-			k := a.burst
-			if k == "" {
-				k = "asset:" + a.ID
-			}
-			m[k] = append(m[k], a)
+	case "time":
+		seconds := defaultInt(o.GapSeconds, 90)
+		if int64(seconds) > math.MaxInt64/int64(time.Second) {
+			return RankResult{}, errors.New("gap seconds exceed the supported duration")
 		}
-		for _, b := range m {
-			buckets = append(buckets, b)
+		buckets = groupByTimeGap(as, time.Duration(seconds)*time.Second)
+	case "day", "burst":
+		if g == "day" {
+			// Keep first-seen order. UTC neighbors can belong to different local days.
+			sort.Slice(as, func(i, j int) bool { return earlierAsset(as[i], as[j]) })
 		}
-	} else {
-		sort.Slice(as, func(i, j int) bool { return earlierAsset(as[i], as[j]) })
-		var cur []fullAsset
-		var previousDay string
-		for _, a := range as {
-			if !a.hasCreationDate() {
-				if len(cur) > 0 {
-					buckets = append(buckets, cur)
-					cur = nil
-				}
-				buckets = append(buckets, []fullAsset{a})
-				continue
+		index := make(map[string]int)
+		for _, asset := range as {
+			key := locations.groupKey(g, asset)
+			i, ok := index[key]
+			if !ok {
+				i = len(buckets)
+				index[key] = i
+				buckets = append(buckets, nil)
 			}
-			split := false
-			if g == "day" {
-				day := locations.dayKey(a)
-				split = len(cur) > 0 && previousDay != day
-				previousDay = day
-			} else if len(cur) > 0 {
-				split = a.created.Sub(cur[len(cur)-1].created) > time.Duration(defaultInt(o.GapSeconds, 90))*time.Second
-			}
-			if split {
-				buckets = append(buckets, cur)
-				cur = nil
-			}
-			cur = append(cur, a)
+			buckets[i] = append(buckets[i], asset)
 		}
-		if len(cur) > 0 {
-			buckets = append(buckets, cur)
-		}
+	default:
+		return RankResult{}, errors.New("group must be none, burst, time, or day")
 	}
 	out := RankResult{Groups: []RankGroup{}}
 	for _, b := range buckets {

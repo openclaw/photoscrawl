@@ -76,21 +76,20 @@ values (?, ?, ?, ?, ?, ?, ?)
 	return written, nil
 }
 
-func writeModelRun(ctx context.Context, tx *sql.Tx, runID string, classifier localModelClassifier, endpoints map[string]struct{}, inputCount, httpRequestAttempts, httpResponses, contentClassified, failures int, diagnostics []CompletionDiagnostics, completedAt time.Time) error {
-	responseEndpoints := sortedMapKeys(endpoints)
+func writeModelRun(ctx context.Context, tx *sql.Tx, classifier localModelClassifier, result ClassifyResult, inputCount int, startedAt, completedAt time.Time) error {
 	metadataJSON, err := jsonText(map[string]any{
-		"completion_diagnostics":     diagnostics,
+		"completion_diagnostics":     result.LocalModelDiagnostics,
 		"completion_config":          classifier.completion,
-		"content_classified":         contentClassified,
-		"failures":                   failures,
+		"content_classified":         result.ContentClassified,
+		"failures":                   result.ContentClassificationFailures,
 		"model_api":                  classifier.api,
 		"requested_endpoint":         classifier.endpointURL,
-		"response_endpoints":         responseEndpoints,
+		"response_endpoints":         result.LocalModelResponseEndpoints,
 		"network_scope":              "loopback",
 		"transmits_image_bytes":      true,
-		"http_request_attempts":      httpRequestAttempts,
-		"http_responses_received":    httpResponses,
-		"successful_classifications": contentClassified,
+		"http_request_attempts":      result.LocalModelHTTPRequestAttempts,
+		"http_responses_received":    result.LocalModelHTTPResponses,
+		"successful_classifications": result.ContentClassified,
 		"cloud_transmitted":          false,
 		"local_only":                 true,
 	})
@@ -104,7 +103,7 @@ on conflict(id) do update set
   completed_at = excluded.completed_at,
   input_count = excluded.input_count,
   metadata_json = excluded.metadata_json
-`, runID, localModelClassifierSource, classifier.modelID, classifier.promptVersion, completedAt.Format(time.RFC3339Nano), completedAt.Format(time.RFC3339Nano), inputCount, metadataJSON); err != nil {
+`, result.ModelRunID, localModelClassifierSource, classifier.modelID, classifier.promptVersion, startedAt.Format(time.RFC3339Nano), completedAt.Format(time.RFC3339Nano), inputCount, metadataJSON); err != nil {
 		return fmt.Errorf("write model run: %w", err)
 	}
 	return nil

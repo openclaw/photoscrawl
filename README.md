@@ -85,6 +85,10 @@ those signals and never change Photos.
   gap, or day. It ranks by one quality score (aesthetic, lowest named-face
   quality, and subject focus); a missing signal takes the median of the
   photos being ranked, so photos without faces are not penalized.
+  With `--group day`, each local date has one `--per-group` limit, even when
+  photos from other time zones fall between its first and last captures.
+  `rank --gap-seconds` and `forgotten --gap-hours` require finite gaps that
+  fit in a Go duration (about 292 years).
 - `junk` lists screenshot, blurry, eyes-closed, and duplicate candidates with
   the signal values and a suggested photo to keep instead. These are review
   candidates, not decisions. Open-eye replacements must include every named
@@ -281,6 +285,10 @@ check absent assets. Run a normal `crawl` to apply deferred changes and refresh
 the library; discovery still enumerates provider metadata and does not reduce
 that provider work.
 
+For local model runs, `model_run.started_at` records when classification
+began and `completed_at` records when the run finished. Existing history
+keeps its original timestamps.
+
 `classify` drains that queue into evidence-backed local metadata observations.
 With `--local-model <model>`, it also sends image bytes to a local Ollama or
 OpenAI-compatible vision server and stores typed candidate
@@ -406,7 +414,9 @@ recorded hashes. Multiple resource matches retain their evidence even when
 they share one neighbor reason.
 
 `timeline` returns raw geotagged asset observations for one explicit half-open
-time range. It preserves the asset and location-observation identifiers and
+time range. It includes `--from` and excludes `--to`, comparing and ordering
+RFC 3339 timestamps by instant at the precision stored in the archive.
+It preserves the asset and location-observation identifiers and
 reports upstream horizontal accuracy when available. It does not infer stops,
 routes, trips, or events.
 

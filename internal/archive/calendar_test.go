@@ -2,6 +2,8 @@ package archive
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 	"testing"
 	"time"
 
@@ -94,5 +96,31 @@ func BenchmarkSimilarNamedZone(b *testing.B) {
 		if err != nil || len(result.Assets) != 30 {
 			b.Fatalf("got %d matches, err=%v", len(result.Assets), err)
 		}
+	}
+}
+
+func TestRankByDayCapsInterleavedTimeZones(t *testing.T) {
+	base := time.Date(2026, 5, 27, 1, 0, 0, 0, time.UTC)
+	assets := []fullAsset{
+		{AssetRow: AssetRow{ID: "first"}, created: base, tz: "UTC"},
+		{AssetRow: AssetRow{ID: "west"}, created: base.Add(time.Hour), tz: "America/Los_Angeles"},
+		{AssetRow: AssetRow{ID: "last"}, created: base.Add(2 * time.Hour), tz: "UTC"},
+	}
+	got, err := groupRank(assets, signals{}, RankOptions{Group: "day", PerGroup: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Groups) != 2 || got.Groups[0].Key != "2026-05-27" || got.Groups[0].BestID != "last" ||
+		len(got.Groups[0].Assets) != 1 || got.Groups[1].Key != "2026-05-26" || got.Groups[1].BestID != "west" {
+		t.Fatalf("want one winner per local date in first-seen order, got %d groups: %+v", len(got.Groups), got.Groups)
+	}
+}
+
+func TestRankRejectsOverflowingGap(t *testing.T) {
+	if strconv.IntSize < 64 {
+		t.Skip("every 32-bit second count fits in a duration")
+	}
+	if _, err := groupRank(nil, signals{}, RankOptions{Group: "time", GapSeconds: math.MaxInt}); err == nil {
+		t.Fatal("accepted a gap larger than a duration")
 	}
 }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep submillisecond photos in exact timeline order, respect both range boundaries and apply the ranking limit once per local date across time zones. Reject overflowing or nonfinite grouping gaps.
+
+- Record the actual start time of local classification runs so elapsed time is visible in new archive history.
+
 - Update SQLite date formatting, Go setup and CodeQL while keeping the Go 1.27.0 and macOS 13 minimums.
 
 - Reuse time zone lookups within each similar-photo search and day ranking so large sets of photos need fewer calendar conversions.

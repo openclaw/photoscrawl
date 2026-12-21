@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +40,10 @@ func Forgotten(ctx context.Context, paths Paths, o ForgottenOptions) (ForgottenR
 	gapHours := o.GapHours
 	if gapHours == 0 {
 		gapHours = defaultForgottenGapHours
+	}
+	gap := gapHours * float64(time.Hour)
+	if math.IsNaN(gap) || gap >= float64(math.MaxInt64) {
+		return ForgottenResult{}, errors.New("gap hours must be finite and fit in a duration")
 	}
 	from, err := parseDate(o.From, false)
 	if err != nil {
@@ -107,7 +112,7 @@ func Forgotten(ctx context.Context, paths Paths, o ForgottenOptions) (ForgottenR
 	}
 	s = s.withQualityMedians(candidates)
 
-	groups := groupForgottenCandidates(candidates, time.Duration(gapHours*float64(time.Hour)))
+	groups := groupByTimeGap(candidates, time.Duration(gap))
 	result.GroupsConsidered = len(groups)
 	type selectedAsset struct {
 		asset     fullAsset
@@ -174,29 +179,4 @@ func isUserOrSharedAlbumKind(value string) bool {
 	}
 	kind, err := strconv.ParseInt(parts[1], 10, 64)
 	return err == nil && (kind == 2 || kind == 1505)
-}
-
-func groupForgottenCandidates(assets []fullAsset, gap time.Duration) [][]fullAsset {
-	sort.SliceStable(assets, func(i, j int) bool { return earlierAsset(assets[i], assets[j]) })
-	groups := [][]fullAsset{}
-	var current []fullAsset
-	for _, asset := range assets {
-		if !asset.hasCreationDate() {
-			if len(current) > 0 {
-				groups = append(groups, current)
-				current = nil
-			}
-			groups = append(groups, []fullAsset{asset})
-			continue
-		}
-		if len(current) > 0 && asset.created.Sub(current[len(current)-1].created) > gap {
-			groups = append(groups, current)
-			current = nil
-		}
-		current = append(current, asset)
-	}
-	if len(current) > 0 {
-		groups = append(groups, current)
-	}
-	return groups
 }
