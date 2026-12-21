@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update SQLite date formatting, Go setup and CodeQL while keeping the Go 1.27.0 and macOS 13 minimums.
+
 - Reuse time zone lookups within each similar-photo search and day ranking so large sets of photos need fewer calendar conversions.
 
 - Keep classification results, claims, and recovery reservations when only iCloud locality changes; track stable classification input in existing sync state without an archive migration. Thanks @yashiels.
