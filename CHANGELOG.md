@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Wait seven days before Dependabot proposes new Go module and GitHub Actions versions.
+
 ## 0.6.1 - 2026-12-21
 
 **Highlights:** iCloud downloads and offloads now preserve photo classifications. This release also fixes timeline ordering and daily rankings and includes Go 1.27.5 security fixes.
