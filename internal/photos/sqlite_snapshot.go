@@ -355,23 +355,11 @@ type sqliteAssetRow struct {
 }
 
 func sqliteColumnExists(ctx context.Context, db *sql.DB, table, column string) (bool, error) {
-	rows, err := db.QueryContext(ctx, "pragma table_info("+store.QuoteIdent(table)+")")
-	if err != nil {
+	var exists bool
+	if err := db.QueryRowContext(ctx, "select exists(select 1 from pragma_table_info(?) where name = ?)", table, column).Scan(&exists); err != nil {
 		return false, fmt.Errorf("inspect sqlite table %s: %w", table, err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var cid, notNull, primaryKey int
-		var name, columnType string
-		var defaultValue any
-		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			return false, err
-		}
-		if name == column {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
+	return exists, nil
 }
 
 func sqliteMediaType(kind int64) string {

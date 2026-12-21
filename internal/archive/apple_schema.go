@@ -7,8 +7,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-
-	"github.com/openclaw/crawlkit/store"
 )
 
 func validatePhotosFacesSchema(ctx context.Context, db *sql.DB) (map[string]string, error) {
@@ -58,35 +56,18 @@ func validateAppleSchema(ctx context.Context, db *sql.DB, source string, require
 }
 
 func tableColumns(ctx context.Context, db *sql.DB, table string) (map[string]bool, error) {
-	rows, err := db.QueryContext(ctx, "pragma table_info("+store.QuoteIdent(table)+")")
+	rows, err := db.QueryContext(ctx, "select name from pragma_table_info(?)", table)
 	if err != nil {
 		return nil, fmt.Errorf("inspect Photos schema %s: %w", table, err)
 	}
 	defer rows.Close()
 	columns := map[string]bool{}
 	for rows.Next() {
-		var cid int
-		var name, columnType string
-		var notNull, pk int
-		var defaultValue any
-		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
+		var name string
+		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
 		columns[name] = true
 	}
 	return columns, rows.Err()
-}
-
-func nullableSQLFloat(value sql.NullFloat64) any {
-	if !value.Valid {
-		return nil
-	}
-	return value.Float64
-}
-
-func nullableSQLInt(value sql.NullInt64) any {
-	if !value.Valid {
-		return nil
-	}
-	return value.Int64
 }

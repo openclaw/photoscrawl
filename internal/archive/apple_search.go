@@ -202,11 +202,11 @@ func importedSearchRecord(assetID string, row appleSearchRow, category appleSear
 		"category_id":                row.category,
 		"category_name":              category.Name,
 		"semantic_kind":              category.SemanticKind,
-		"owning_groupid":             nullableSQLInt(row.owningGroupID),
+		"owning_groupid":             intPointer(row.owningGroupID),
 		"content_string":             row.contentString,
 		"normalized_string":          row.normalizedString,
 		"lookup_identifier":          row.lookupIdentifier,
-		"score":                      nullableSQLFloat(row.score),
+		"score":                      floatPointer(row.score),
 		"asset_uuid":                 row.assetUUID,
 		"uuid_0":                     row.uuid0,
 		"uuid_1":                     row.uuid1,
@@ -215,12 +215,7 @@ func importedSearchRecord(assetID string, row appleSearchRow, category appleSear
 		"person_lookup_full_name":    person.fullName,
 		"read_only":                  true,
 	}
-	evidenceStableJSON, err := jsonText(evidence)
-	if err != nil {
-		return stagedSearchRecord{}, err
-	}
-	evidence["imported_at"] = importedAt.Format(time.RFC3339Nano)
-	evidenceJSON, err := jsonText(evidence)
+	evidenceStableJSON, evidenceJSON, err := appleEvidenceJSON(evidence, importedAt)
 	if err != nil {
 		return stagedSearchRecord{}, err
 	}

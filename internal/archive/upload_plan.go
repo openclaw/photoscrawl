@@ -92,10 +92,6 @@ func PlanModelUpload(ctx context.Context, paths Paths, opts UploadPlanOptions) (
 	if err != nil {
 		return UploadPlanResult{}, err
 	}
-	filename, err = filepath.Abs(filename)
-	if err != nil {
-		return UploadPlanResult{}, err
-	}
 	if err := verifyLocalPath(filename); err != nil {
 		return UploadPlanResult{}, err
 	}

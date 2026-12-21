@@ -252,7 +252,7 @@ values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			}
 		}
 		if seenBefore && previousContent != "" && !sizeChanged && previousFingerprint == fingerprint && previouslyDeleted == deleted {
-			if err := c.upsertSeenAsset(ctx, tx, sourceID, assetID, snapshotID, fingerprint); err != nil {
+			if err := c.upsertSeenAsset(ctx, sourceID, assetID, snapshotID, fingerprint); err != nil {
 				return err
 			}
 			if !deleted {
@@ -392,7 +392,7 @@ func (c *crawlImporter) upsertAsset(ctx context.Context, tx *sql.Tx, sourceID, s
 			deletionTimestampSource = strings.TrimSpace(value)
 		}
 	}
-	if err := c.insertEvidence(ctx, tx, assetID, evidenceKind, c.snapshot.Provider, evidencePointer, map[string]any{
+	if err := c.insertEvidence(ctx, assetID, evidenceKind, evidencePointer, map[string]any{
 		"media_type":                asset.MediaType,
 		"media_subtypes":            asset.MediaSubtypes,
 		"creation_date":             asset.CreationDate,
@@ -422,12 +422,12 @@ func (c *crawlImporter) upsertAsset(ctx context.Context, tx *sql.Tx, sourceID, s
 	}
 	if !deleted {
 		for _, album := range asset.Albums {
-			if err := c.insertAlbum(ctx, tx, assetID, album); err != nil {
+			if err := c.insertAlbum(ctx, assetID, album); err != nil {
 				return err
 			}
 		}
 		if asset.Location != nil {
-			if err := c.insertLocation(ctx, tx, assetID, asset.LocalIdentifier, *asset.Location); err != nil {
+			if err := c.insertLocation(ctx, assetID, asset.LocalIdentifier, *asset.Location); err != nil {
 				return err
 			}
 		}
@@ -457,7 +457,7 @@ func (c *crawlImporter) upsertAsset(ctx context.Context, tx *sql.Tx, sourceID, s
 			}
 		}
 	}
-	return c.upsertSeenAsset(ctx, tx, sourceID, assetID, snapshotID, fingerprint)
+	return c.upsertSeenAsset(ctx, sourceID, assetID, snapshotID, fingerprint)
 }
 
 func (c *crawlImporter) refreshMetadataObservations(ctx context.Context, tx *sql.Tx, assetID string, asset photos.Asset, metadataJSON string, needsDownload bool) error {
@@ -543,7 +543,7 @@ func (c *crawlImporter) insertResource(ctx context.Context, tx *sql.Tx, assetID,
 	if _, err := statement.ExecContext(ctx, args...); err != nil {
 		return fmt.Errorf("insert asset resource: %w", err)
 	}
-	return c.insertEvidence(ctx, tx, assetID, evidenceKind, c.snapshot.Provider, pointer, evidenceValue)
+	return c.insertEvidence(ctx, assetID, evidenceKind, pointer, evidenceValue)
 }
 
 func validateSnapshotResourceSourceIdentifiers(snapshot photos.LibrarySnapshot) error {
@@ -606,15 +606,15 @@ limit 1
 	return stableID("asset_resource", assetID, sourceIdentifier), nil
 }
 
-func (c *crawlImporter) insertAlbum(ctx context.Context, tx *sql.Tx, assetID string, album photos.AlbumMembership) error {
+func (c *crawlImporter) insertAlbum(ctx context.Context, assetID string, album photos.AlbumMembership) error {
 	membershipID := stableID("album_membership", assetID, album.AlbumID)
 	if _, err := c.stmts.album.ExecContext(ctx, membershipID, assetID, album.AlbumID, album.AlbumTitle, album.AlbumKind, album.FolderPath); err != nil {
 		return fmt.Errorf("insert album membership: %w", err)
 	}
-	return c.insertEvidence(ctx, tx, assetID, "album_membership", c.snapshot.Provider, "album:"+album.AlbumID, album)
+	return c.insertEvidence(ctx, assetID, "album_membership", "album:"+album.AlbumID, album)
 }
 
-func (c *crawlImporter) insertLocation(ctx context.Context, tx *sql.Tx, assetID, localIdentifier string, location photos.Location) error {
+func (c *crawlImporter) insertLocation(ctx context.Context, assetID, localIdentifier string, location photos.Location) error {
 	evidenceID := stableID("evidence", assetID, "location", localIdentifier)
 	valueJSON, err := jsonText(location)
 	if err != nil {
@@ -624,7 +624,7 @@ func (c *crawlImporter) insertLocation(ctx context.Context, tx *sql.Tx, assetID,
 		return fmt.Errorf("insert location evidence: %w", err)
 	}
 	locationID := stableID("location_observation", assetID, localIdentifier)
-	if _, err := c.stmts.location.ExecContext(ctx, locationID, assetID, location.Latitude, location.Longitude, nullableFloat(location.Altitude), nullableFloat(location.HorizontalAccuracy), c.snapshot.Provider, evidenceID); err != nil {
+	if _, err := c.stmts.location.ExecContext(ctx, locationID, assetID, location.Latitude, location.Longitude, location.Altitude, location.HorizontalAccuracy, c.snapshot.Provider, evidenceID); err != nil {
 		return fmt.Errorf("insert location observation: %w", err)
 	}
 	return nil
@@ -770,7 +770,7 @@ where id = ? and deleted_at is null
 `, tombstone.DeletedAt, tombstone.DeletionSource, tombstone.DeletionReason, asset.id); err != nil {
 			return fmt.Errorf("tombstone absent asset %s: %w", asset.id, err)
 		}
-		if err := c.insertEvidence(ctx, tx, asset.id, "asset_tombstone", c.snapshot.Provider, "asset:"+identifier+"/tombstone:"+deletedAt, map[string]any{
+		if err := c.insertEvidence(ctx, asset.id, "asset_tombstone", "asset:"+identifier+"/tombstone:"+deletedAt, map[string]any{
 			"deleted_at":      tombstone.DeletedAt,
 			"deletion_source": tombstone.DeletionSource,
 			"deletion_reason": tombstone.DeletionReason,
@@ -843,19 +843,19 @@ where id in (select id from temp.crawl_fts_refresh)
 	return nil
 }
 
-func (c *crawlImporter) insertEvidence(ctx context.Context, tx *sql.Tx, assetID, kind, source, pointer string, value any) error {
+func (c *crawlImporter) insertEvidence(ctx context.Context, assetID, kind, pointer string, value any) error {
 	valueJSON, err := jsonText(value)
 	if err != nil {
 		return err
 	}
 	evidenceID := stableID("evidence", assetID, kind, pointer)
-	if _, err := c.stmts.evidence.ExecContext(ctx, evidenceID, assetID, kind, source, pointer, valueJSON); err != nil {
+	if _, err := c.stmts.evidence.ExecContext(ctx, evidenceID, assetID, kind, c.snapshot.Provider, pointer, valueJSON); err != nil {
 		return fmt.Errorf("insert evidence ref: %w", err)
 	}
 	return nil
 }
 
-func (c *crawlImporter) upsertSeenAsset(ctx context.Context, tx *sql.Tx, sourceID, assetID, snapshotID, fingerprint string) error {
+func (c *crawlImporter) upsertSeenAsset(ctx context.Context, sourceID, assetID, snapshotID, fingerprint string) error {
 	if _, err := c.stmts.seen.ExecContext(ctx, sourceID, assetID, snapshotID, snapshotID, fingerprint, c.completedAt.Format(time.RFC3339Nano)); err != nil {
 		return fmt.Errorf("upsert crawl seen asset: %w", err)
 	}
@@ -1067,13 +1067,6 @@ func boolInt(value bool) int {
 		return 1
 	}
 	return 0
-}
-
-func nullableFloat(value *float64) any {
-	if value == nil {
-		return nil
-	}
-	return *value
 }
 
 func nonEmpty(values ...string) []string {

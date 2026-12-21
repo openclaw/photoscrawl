@@ -272,20 +272,6 @@ func intPointer(value sql.NullInt64) *int64 {
 	return &value.Int64
 }
 
-func pointerInt(value any) *int64 {
-	switch typed := value.(type) {
-	case int:
-		v := int64(typed)
-		return &v
-	case int64:
-		return &typed
-	case nil:
-		return nil
-	default:
-		return nil
-	}
-}
-
 func loadCurrentAppleRecords(ctx context.Context, tx *sql.Tx, kind, libraryID string) error {
 	if _, err := tx.ExecContext(ctx, `
 insert or replace into temp.apple_import_current_fts(id, title, body)
@@ -318,12 +304,9 @@ where f.source = ? and f.asset_id in (select id from asset where source_library_
 		defer rows.Close()
 		for rows.Next() {
 			var r stagedFaceRecord
-			var quality, blur sql.NullFloat64
-			var eyes, smile sql.NullInt64
-			if err := rows.Scan(&r.AssetID, &r.EvidenceID, &r.EvidencePointer, &r.EvidenceStableJSON, &r.ObservationID, &r.FaceLocalID, &r.PersonLabel, &r.PersonUUID, &r.PersonKind, &r.Confidence, &quality, &blur, &eyes, &smile, &r.BoundingBoxJSON, &r.FTSTitle, &r.FTSBody); err != nil {
+			if err := rows.Scan(&r.AssetID, &r.EvidenceID, &r.EvidencePointer, &r.EvidenceStableJSON, &r.ObservationID, &r.FaceLocalID, &r.PersonLabel, &r.PersonUUID, &r.PersonKind, &r.Confidence, &r.Quality, &r.BlurScore, &r.EyesClosed, &r.Smile, &r.BoundingBoxJSON, &r.FTSTitle, &r.FTSBody); err != nil {
 				return err
 			}
-			r.Quality, r.BlurScore, r.EyesClosed, r.Smile = floatPointer(quality), floatPointer(blur), intPointer(eyes), intPointer(smile)
 			if err := stageCurrentAppleRecord(ctx, insert, kind, r); err != nil {
 				return err
 			}
@@ -348,11 +331,9 @@ where v.source = ? and v.asset_id in (select id from asset where source_library_
 		defer rows.Close()
 		for rows.Next() {
 			var r stagedSearchRecord
-			var confidence sql.NullFloat64
-			if err := rows.Scan(&r.AssetID, &r.EvidenceID, &r.EvidencePointer, &r.EvidenceStableJSON, &r.VisualID, &r.ObservationType, &r.Label, &r.Confidence, &r.VisualFTSTitle, &r.VisualFTSBody, &r.FaceID, &r.FaceLocalID, &r.FaceLabel, &confidence, &r.FaceFTSTitle, &r.FaceFTSBody); err != nil {
+			if err := rows.Scan(&r.AssetID, &r.EvidenceID, &r.EvidencePointer, &r.EvidenceStableJSON, &r.VisualID, &r.ObservationType, &r.Label, &r.Confidence, &r.VisualFTSTitle, &r.VisualFTSBody, &r.FaceID, &r.FaceLocalID, &r.FaceLabel, &r.FaceConfidence, &r.FaceFTSTitle, &r.FaceFTSBody); err != nil {
 				return err
 			}
-			r.FaceConfidence = floatPointer(confidence)
 			if err := stageCurrentAppleRecord(ctx, insert, kind, r); err != nil {
 				return err
 			}

@@ -38,34 +38,13 @@ func openArchiveStoreWithValidation(ctx context.Context, path string, validate f
 		_ = db.Close()
 		return nil, fmt.Errorf("configure archive busy timeout: %w", err)
 	}
-	current, err := db.SchemaVersion(ctx)
-	if err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("read archive schema version: %w", err)
-	}
-	if current > SchemaVersion {
-		_ = db.Close()
-		return nil, fmt.Errorf("database schema version %d is newer than supported version %d", current, SchemaVersion)
-	}
-	isArchive, err := archiveTablesPresent(ctx, db.DB())
+	current, err := inspectArchiveDatabase(ctx, db, true)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
 	}
-	empty, err := archiveDatabaseEmpty(ctx, db.DB())
-	if err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if !isArchive && (!empty || current != 0) {
-		_ = db.Close()
-		return nil, errors.New("database is not a photoscrawl archive")
-	}
-	// A current archive must stay read/write without reopening a migration
-	// transaction. Classifiers and crawlers are separate bounded processes;
-	// taking a no-op write lock here made healthy crawls fail while a classifier
-	// was committing a batch.
-	if current == SchemaVersion && isArchive {
+	// A no-op migration would contend with active classifiers for a write lock.
+	if current == SchemaVersion {
 		return db, nil
 	}
 	if _, err := db.DB().ExecContext(ctx, Schema); err != nil {
@@ -112,7 +91,11 @@ func preflightArchiveWithMode(ctx context.Context, path string, validate func(*s
 	}
 	defer cleanup()
 	defer db.Close()
-	if err := inspectArchiveDatabase(ctx, db, validate); err != nil {
+	_, err = inspectArchiveDatabase(ctx, db, true)
+	if err == nil && validate != nil {
+		err = validate(db.DB())
+	}
+	if err != nil {
 		if !snapshot && archiveReadOnlyNeedsSnapshot(err) {
 			_ = db.Close()
 			cleanup()
@@ -174,29 +157,33 @@ func openArchiveInspection(ctx context.Context, path string, forceSnapshot bool)
 	return db, cleanup, true, nil
 }
 
-func inspectArchiveDatabase(ctx context.Context, db *store.Store, validate func(*sql.DB) error) error {
+func archiveVersion(ctx context.Context, db *store.Store) (int, error) {
 	current, err := db.SchemaVersion(ctx)
 	if err != nil {
-		return err
+		return 0, fmt.Errorf("read archive schema version: %w", err)
 	}
 	if current > SchemaVersion {
-		return fmt.Errorf("database schema version %d is newer than supported version %d", current, SchemaVersion)
+		return 0, fmt.Errorf("database schema version %d is newer than supported version %d", current, SchemaVersion)
 	}
-	isArchive, err := archiveTablesPresent(ctx, db.DB())
+	return current, nil
+}
+
+func inspectArchiveDatabase(ctx context.Context, db *store.Store, allowEmpty bool) (int, error) {
+	current, err := archiveVersion(ctx, db)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	empty, err := archiveDatabaseEmpty(ctx, db.DB())
-	if err != nil {
-		return err
+	present, err := archiveTablesPresent(ctx, db.DB())
+	if err != nil || present {
+		return current, err
 	}
-	if !isArchive && (!empty || current != 0) {
-		return errors.New("database is not a photoscrawl archive")
+	if allowEmpty && current == 0 {
+		empty, err := archiveDatabaseEmpty(ctx, db.DB())
+		if err != nil || empty {
+			return 0, err
+		}
 	}
-	if validate != nil {
-		return validate(db.DB())
-	}
-	return nil
+	return 0, errors.New("database is not a photoscrawl archive")
 }
 
 func archiveReadOnlyNeedsSnapshot(err error) bool {
@@ -233,23 +220,10 @@ func openArchiveReadOnly(ctx context.Context, path string) (*store.Store, error)
 	if err != nil {
 		return nil, err
 	}
-	current, err := db.SchemaVersion(ctx)
-	if err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("read archive schema version: %w", err)
-	}
-	if current > SchemaVersion {
-		_ = db.Close()
-		return nil, fmt.Errorf("database schema version %d is newer than supported version %d", current, SchemaVersion)
-	}
-	isArchive, err := archiveTablesPresent(ctx, db.DB())
+	current, err := inspectArchiveDatabase(ctx, db, false)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
-	}
-	if !isArchive {
-		_ = db.Close()
-		return nil, errors.New("database is not a photoscrawl archive")
 	}
 	if current < SchemaVersion {
 		_ = db.Close()
@@ -279,12 +253,8 @@ func archiveDatabaseEmpty(ctx context.Context, db *sql.DB) (bool, error) {
 }
 
 func migrateArchiveSchema(ctx context.Context, db *store.Store) error {
-	current, err := db.SchemaVersion(ctx)
-	if err != nil {
-		return fmt.Errorf("read archive schema version: %w", err)
-	}
-	if current > SchemaVersion {
-		return fmt.Errorf("database schema version %d is newer than supported version %d", current, SchemaVersion)
+	if _, err := archiveVersion(ctx, db); err != nil {
+		return err
 	}
 	if err := db.WithTx(ctx, func(tx *sql.Tx) error {
 		columns := []struct {
@@ -385,28 +355,9 @@ where deleted_at is not null
 }
 
 func ensureArchiveColumn(ctx context.Context, tx *sql.Tx, table, name, definition string) error {
-	rows, err := tx.QueryContext(ctx, "pragma table_info("+store.QuoteIdent(table)+")")
-	if err != nil {
+	var found bool
+	if err := tx.QueryRowContext(ctx, "select exists(select 1 from pragma_table_info(?) where name = ?)", table, name).Scan(&found); err != nil {
 		return fmt.Errorf("inspect %s columns: %w", table, err)
-	}
-	found := false
-	for rows.Next() {
-		var cid, notNull, primaryKey int
-		var columnName, columnType string
-		var defaultValue any
-		if err := rows.Scan(&cid, &columnName, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			rows.Close()
-			return fmt.Errorf("scan %s columns: %w", table, err)
-		}
-		if columnName == name {
-			found = true
-		}
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := rows.Err(); err != nil {
-		return err
 	}
 	if found {
 		return nil
