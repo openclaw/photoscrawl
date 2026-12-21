@@ -2,17 +2,21 @@
 
 ## Unreleased
 
-- Keep submillisecond photos in exact timeline order, respect both range boundaries and apply the ranking limit once per local date across time zones. Reject overflowing or nonfinite grouping gaps.
+## 0.6.1 - 2026-12-21
 
-- Record the actual start time of local classification runs so elapsed time is visible in new archive history.
-
-- Update SQLite date formatting, Go setup and CodeQL while keeping the Go 1.27.0 and macOS 13 minimums.
-
-- Reuse time zone lookups within each similar-photo search and day ranking so large sets of photos need fewer calendar conversions.
+**Highlights:** iCloud downloads and offloads now preserve photo classifications. This release also fixes timeline ordering and daily rankings and includes Go 1.27.5 security fixes.
 
 - Keep classification results, claims, and recovery reservations when only iCloud locality changes; track stable classification input in existing sync state without an archive migration. Thanks @yashiels.
 
+- Keep submillisecond photos in exact timeline order, respect both range boundaries and apply the ranking limit once per local date across time zones. Reject overflowing or nonfinite grouping gaps.
+
+- Reuse time zone lookups within each similar-photo search and day ranking so large sets of photos need fewer calendar conversions.
+
+- Record the actual start time of local classification runs so elapsed time is visible in new archive history.
+
 - Update CrawlKit, SQLite and supporting dependencies, and build with Go 1.27.5 for standard-library security fixes while retaining the Go 1.27.0 and macOS 13 minimums.
+
+- Update SQLite date formatting, Go setup and CodeQL while keeping the Go 1.27.0 and macOS 13 minimums.
 
 ## 0.6.0 - 2026-12-09
 
