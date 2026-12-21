@@ -1123,3 +1123,20 @@ func TestClassifyCompletionDiagnosticsPersistence(t *testing.T) {
 		t.Fatalf("evidence = %s", evidence)
 	}
 }
+
+func TestMetadataResourceLabelsKeepFirstOccurrencePerKind(t *testing.T) {
+	input := classifyInput{Resources: []classifyResource{
+		{ResourceType: " photo ", UTI: "public.jpeg"},
+		{ResourceType: "photo", UTI: "public.jpeg"},
+		{ResourceType: "alternate", UTI: "photo"},
+	}}
+	var labels []string
+	for _, obs := range classifyFromMetadata(input) {
+		if strings.HasPrefix(obs.ObservationType, "resource_") {
+			labels = append(labels, obs.ObservationType+"="+obs.Label)
+		}
+	}
+	if got := strings.Join(labels, ","); got != "resource_type=photo,resource_uti=public.jpeg,resource_type=alternate,resource_uti=photo" {
+		t.Fatal(got)
+	}
+}

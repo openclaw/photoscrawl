@@ -17,6 +17,12 @@ import (
 const recoveryPending = "recovery_pending:"
 const recoveryDone = "recovery_done:"
 
+// The original queue state follows the first colon for both reservation stages.
+const restoreReservationSQL = `
+update classification_queue
+set state = substr(state, instr(state, ':') + 1), claim_owner = '', claim_expires_at = null
+where (state glob '` + recoveryPending + `*' or state glob '` + recoveryDone + `*')`
+
 type RecoveryReservation struct {
 	Version   int       `json:"version"`
 	Database  string    `json:"database"`
@@ -210,7 +216,7 @@ func ReleaseClassificationReservation(ctx context.Context, paths Paths, manifest
 	defer db.Close()
 	var count int64
 	err = db.WithTx(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `update classification_queue set state=case when state GLOB 'recovery_pending:*' then substr(state,18) else substr(state,15) end,claim_owner='',claim_expires_at=null where (claim_owner=? or claim_owner like ? ) and (state GLOB 'recovery_pending:*' or state GLOB 'recovery_done:*')`, reservation.Owner, reservation.Owner+":worker:%")
+		result, err := tx.ExecContext(ctx, restoreReservationSQL+` and (claim_owner = ? or claim_owner like ?)`, reservation.Owner, reservation.Owner+":worker:%")
 		if err != nil {
 			return err
 		}
@@ -221,7 +227,7 @@ func ReleaseClassificationReservation(ctx context.Context, paths Paths, manifest
 }
 
 func expireClassificationReservations(ctx context.Context, tx *sql.Tx, now time.Time) error {
-	_, err := tx.ExecContext(ctx, `update classification_queue set state=case when state GLOB 'recovery_pending:*' then substr(state,18) else substr(state,15) end,claim_owner='',claim_expires_at=null where (state GLOB 'recovery_pending:*' or state GLOB 'recovery_done:*') and julianday(claim_expires_at)<=julianday(?)`, now.Format(time.RFC3339Nano))
+	_, err := tx.ExecContext(ctx, restoreReservationSQL+` and julianday(claim_expires_at) <= julianday(?)`, now.Format(time.RFC3339Nano))
 	return err
 }
 

@@ -14,9 +14,7 @@ import (
 )
 
 func TestCompletionConfigEnvironmentAndOverrides(t *testing.T) {
-	for _, name := range []string{"MAX_TOKENS", "REASONING_EFFORT", "REASONING_ENABLED", "REASONING_MAX_TOKENS"} {
-		t.Setenv("PHOTOSCRAWL_LOCAL_MODEL_"+name, "")
-	}
+	t.Setenv("PHOTOSCRAWL_LOCAL_MODEL_MAX_TOKENS", "")
 	c, err := ResolveCompletionConfig(nil)
 	if err != nil || c.MaxTokens != 2048 {
 		t.Fatalf("default = %+v, %v", c, err)
@@ -31,13 +29,13 @@ func TestCompletionConfigEnvironmentAndOverrides(t *testing.T) {
 		if _, err := ResolveCompletionConfig(nil); err == nil {
 			t.Fatalf("accepted env %q", raw)
 		}
-		c, err = ResolveCompletionConfig(map[string]string{"local-model-max-tokens": "3072"})
+		c, err = ResolveCompletionConfig(new("3072"))
 		if err != nil || c.MaxTokens != 3072 {
 			t.Fatalf("override = %+v, %v", c, err)
 		}
 	}
 	for _, raw := range []string{"", "0", "-1", "oops"} {
-		if _, err := ResolveCompletionConfig(map[string]string{"local-model-max-tokens": raw}); err == nil {
+		if _, err := ResolveCompletionConfig(&raw); err == nil {
 			t.Fatalf("accepted flag %q", raw)
 		}
 	}

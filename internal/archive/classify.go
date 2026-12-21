@@ -136,14 +136,9 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (result Cl
 	if reservation != nil && !now().UTC().Before(reservation.ExpiresAt) {
 		return ClassifyResult{}, errors.New("classification reservation expired")
 	}
-	limit := opts.Limit
+	limit := bounded(opts.Limit, 100, 1000)
 	if opts.All {
 		limit = 0
-	} else if limit <= 0 {
-		limit = 100
-	}
-	if limit > 1000 {
-		limit = 1000
 	}
 
 	open := openArchiveStore
@@ -222,9 +217,8 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (result Cl
 			break
 		}
 		claimedInputs++
-		var contentResult *localModelResult
+		var contentResult localModelResult
 		var contentErr error
-		contentAttempted := false
 		imagePath, hasImage := input.contentImagePath()
 		temporaryPreview := ""
 		if classifier != nil && !hasImage && opts.AllowICloudDownloads && input.MediaType == "image" {
@@ -239,20 +233,14 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (result Cl
 			}
 		}
 		if classifier != nil && hasImage {
-			modelResult, err := classifier.classify(ctx, imagePath)
-			contentAttempted = modelResult.HTTPRequests > 0
-			result.LocalModelHTTPRequestAttempts += modelResult.HTTPRequests
-			result.LocalModelHTTPResponses += modelResult.HTTPResponses
-			if modelResult.Diagnostics.Usage != nil || modelResult.Diagnostics.FinishReason != "" {
-				result.LocalModelDiagnostics = append(result.LocalModelDiagnostics, modelResult.Diagnostics)
+			contentResult, contentErr = classifier.classify(ctx, imagePath)
+			result.LocalModelHTTPRequestAttempts += contentResult.HTTPRequests
+			result.LocalModelHTTPResponses += contentResult.HTTPResponses
+			if contentResult.Diagnostics.Usage != nil || contentResult.Diagnostics.FinishReason != "" {
+				result.LocalModelDiagnostics = append(result.LocalModelDiagnostics, contentResult.Diagnostics)
 			}
-			for _, endpoint := range modelResult.ResponseEndpoints {
+			for _, endpoint := range contentResult.ResponseEndpoints {
 				responseEndpoints[endpoint] = struct{}{}
-			}
-			if err != nil {
-				contentErr = err
-			} else {
-				contentResult = &modelResult
 			}
 		}
 		err := db.WithTx(ctx, func(tx *sql.Tx) (txErr error) {
@@ -266,7 +254,7 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (result Cl
 			if err != nil || !current {
 				return err
 			}
-			if reservation != nil && !contentAttempted {
+			if reservation != nil && contentResult.HTTPRequests == 0 {
 				// Invocation cleanup returns unattempted failures to the cohort.
 				result.WaitingForLocalContent++
 				return nil
@@ -291,7 +279,7 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (result Cl
 			result.Processed++
 			result.MetadataClassified++
 			result.VisualObservationsWritten += written
-			contentUnavailable := classifier != nil && contentErr == nil && !hasImage && input.hasUnavailableLocalModelContent(hasImage)
+			contentUnavailable := classifier != nil && contentErr == nil && !hasImage && (input.MediaType != "image" || !input.NeedsDownload)
 			if !input.hasLocalContent() && !contentUnavailable {
 				result.WaitingForLocalContent++
 			}
@@ -312,7 +300,7 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (result Cl
 				}
 				return nil
 			}
-			contentWritten, err := writeLocalModelClassification(ctx, tx, *input, *classifier, *contentResult, now().UTC())
+			contentWritten, err := writeLocalModelClassification(ctx, tx, *input, *classifier, contentResult, now().UTC())
 			if err != nil {
 				return err
 			}
@@ -344,15 +332,7 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (result Cl
 }
 
 func claimClassifyInput(ctx context.Context, tx *sql.Tx, owner string, claimedAt time.Time, includeMetadataClassified, retryUnavailableImages bool) (*classifyInput, error) {
-	retryUnavailable := 0
-	if retryUnavailableImages {
-		retryUnavailable = 1
-	}
 	leaseExpiresAt := claimedAt.Add(classificationLeaseDuration)
-	retryFailed := 0
-	if includeMetadataClassified {
-		retryFailed = 1
-	}
 	var queueID string
 	err := tx.QueryRowContext(ctx, `
 update classification_queue
@@ -361,9 +341,10 @@ where id = (
   select q.id
   from classification_queue q
   join asset a on a.id = q.asset_id
-  where (q.state in (`+classifyQueueStates(includeMetadataClassified)+`)
-         or (? <> 0 and q.state = 'content_failed' and julianday(q.updated_at) <= julianday(?))
-         or (? <> 0 and q.state = 'content_unavailable' and a.media_type = 'image'))
+  where (q.state = 'pending'
+         or (? and (q.state = 'metadata_classified'
+                    or (q.state = 'content_failed' and julianday(q.updated_at) <= julianday(?))))
+         or (? and q.state = 'content_unavailable' and a.media_type = 'image'))
     and a.deleted_at is null
     and (q.claim_owner = '' or q.claim_expires_at is null
          or julianday(q.claim_expires_at) <= julianday(?))
@@ -371,7 +352,8 @@ where id = (
   limit 1
 )
 returning id
-`, owner, leaseExpiresAt.Format(time.RFC3339Nano), retryFailed, claimedAt.Add(-failedContentRetryCooldown).Format(time.RFC3339Nano), retryUnavailable, claimedAt.Format(time.RFC3339Nano)).Scan(&queueID)
+`, owner, leaseExpiresAt.Format(time.RFC3339Nano), includeMetadataClassified,
+		claimedAt.Add(-failedContentRetryCooldown).Format(time.RFC3339Nano), retryUnavailableImages, claimedAt.Format(time.RFC3339Nano)).Scan(&queueID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -532,13 +514,6 @@ func classificationPreviewResource(path string) classifyResource {
 // asset re-queues it as pending right away.
 const failedContentRetryCooldown = 7 * 24 * time.Hour
 
-func classifyQueueStates(includeMetadataClassified bool) string {
-	if includeMetadataClassified {
-		return "'pending', 'metadata_classified'"
-	}
-	return "'pending'"
-}
-
 func loadClassifyResources(ctx context.Context, tx *sql.Tx, assetID string) ([]classifyResource, error) {
 	rows, err := tx.QueryContext(ctx, `
 select id, resource_type, uti, original_filename, local_path, available_locally, needs_download
@@ -591,16 +566,23 @@ order by folder_path, album_title, album_kind
 
 func classifyFromMetadata(input classifyInput) []visualObservation {
 	out := []visualObservation{}
+	seen := map[[2]string]bool{}
 	add := func(kind, label string, confidence float64) {
 		label = strings.TrimSpace(label)
-		if label == "" {
+		key := [2]string{kind, label}
+		if label == "" || seen[key] {
 			return
 		}
+		seen[key] = true
 		out = append(out, visualObservation{ObservationType: kind, Label: label, Confidence: confidence})
 	}
 
 	add("media_type", input.MediaType, 1)
-	add("content_availability", pickLabel(input.hasLocalContent(), "local_content_available", "local_content_unavailable"), 1)
+	if input.hasLocalContent() {
+		add("content_availability", "local_content_available", 1)
+	} else {
+		add("content_availability", "local_content_unavailable", 1)
+	}
 	if input.Width > 0 && input.Height > 0 {
 		switch {
 		case input.Width > input.Height:
@@ -620,7 +602,7 @@ func classifyFromMetadata(input classifyInput) []visualObservation {
 	}
 
 	keywords := input.keywordText()
-	if strings.Contains(keywords, "screenshot") || strings.Contains(keywords, "screen shot") {
+	if containsAny(keywords, "screenshot", "screen shot") {
 		add("document_signal", "screenshot_candidate", 0.75)
 	}
 	if containsAny(keywords, "receipt", "invoice", "bill", "statement") {
@@ -629,7 +611,7 @@ func classifyFromMetadata(input classifyInput) []visualObservation {
 	if containsAny(keywords, "document", "passport", "ticket", "boarding pass", "menu") {
 		add("document_signal", "document_candidate", 0.6)
 	}
-	return dedupeVisualObservations(out)
+	return out
 }
 
 func writeMetadataClassification(ctx context.Context, tx *sql.Tx, input classifyInput, observations []visualObservation, classifiedAt time.Time) (int, error) {
@@ -750,17 +732,6 @@ func (input classifyInput) hasLocalContent() bool {
 	return false
 }
 
-func (input classifyInput) hasUnavailableLocalModelContent(hasImage bool) bool {
-	if hasImage {
-		return false
-	}
-	if input.MediaType != "image" {
-		return true
-	}
-	// An iCloud/shared asset without downloadable content must leave the queue.
-	return !input.NeedsDownload
-}
-
 func (input classifyInput) keywordText() string {
 	parts := []string{input.MediaType, input.MediaSubtypes, input.MetadataJSON}
 	for _, resource := range input.Resources {
@@ -772,20 +743,6 @@ func (input classifyInput) keywordText() string {
 	return strings.ToLower(strings.Join(parts, " "))
 }
 
-func dedupeVisualObservations(observations []visualObservation) []visualObservation {
-	seen := map[string]bool{}
-	out := make([]visualObservation, 0, len(observations))
-	for _, observation := range observations {
-		key := observation.ObservationType + "\x00" + observation.Label
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, observation)
-	}
-	return out
-}
-
 func containsAny(value string, needles ...string) bool {
 	for _, needle := range needles {
 		if strings.Contains(value, needle) {
@@ -793,11 +750,4 @@ func containsAny(value string, needles ...string) bool {
 		}
 	}
 	return false
-}
-
-func pickLabel(condition bool, ifTrue, ifFalse string) string {
-	if condition {
-		return ifTrue
-	}
-	return ifFalse
 }

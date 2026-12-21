@@ -1,30 +1,29 @@
 package archive
 
 import (
-	"fmt"
+	"errors"
 	"os"
 	"strconv"
 )
+
+var errInvalidMaxTokens = errors.New("local-model-max-tokens must be a positive integer")
 
 type CompletionConfig struct {
 	MaxTokens int `json:"max_tokens"`
 }
 
-func ResolveCompletionConfig(overrides map[string]string) (CompletionConfig, error) {
+func ResolveCompletionConfig(override *string) (CompletionConfig, error) {
 	raw := os.Getenv("PHOTOSCRAWL_LOCAL_MODEL_MAX_TOKENS")
-	override, explicit := overrides["local-model-max-tokens"]
-	if explicit {
-		raw = override
+	if override != nil {
+		raw = *override
+	} else if raw == "" {
+		return CompletionConfig{}.normalized()
 	}
-	config := CompletionConfig{MaxTokens: 2048}
-	if raw != "" || explicit {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n <= 0 {
-			return CompletionConfig{}, fmt.Errorf("local-model-max-tokens must be a positive integer")
-		}
-		config.MaxTokens = n
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return CompletionConfig{}, errInvalidMaxTokens
 	}
-	return config.normalized()
+	return CompletionConfig{MaxTokens: n}, nil
 }
 
 func (c CompletionConfig) normalized() (CompletionConfig, error) {
@@ -32,7 +31,7 @@ func (c CompletionConfig) normalized() (CompletionConfig, error) {
 		c.MaxTokens = 2048
 	}
 	if c.MaxTokens < 0 {
-		return c, fmt.Errorf("local-model-max-tokens must be a positive integer")
+		return c, errInvalidMaxTokens
 	}
 	return c, nil
 }

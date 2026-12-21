@@ -302,24 +302,21 @@ func run(ctx context.Context, args []string) error {
 		localModel := fs.String("local-model", "", "local vision model to use for content observations")
 		localModelAPI := fs.String("local-model-api", "", "local model API: ollama or openai")
 		localModelURL := fs.String("local-model-url", "", "local model endpoint URL")
-		completionFlags := map[string]string{
-			"local-model-max-tokens": "OpenAI-compatible completion budget (default 2048; PHOTOSCRAWL_LOCAL_MODEL_MAX_TOKENS)",
-		}
-		for name, help := range completionFlags {
-			fs.String(name, "", help)
-		}
+		const budgetFlag = "local-model-max-tokens"
+		maxTokens := fs.String(budgetFlag, "", "OpenAI-compatible completion budget (default 2048; PHOTOSCRAWL_LOCAL_MODEL_MAX_TOKENS)")
 		allowICloud := fs.Bool("allow-icloud-downloads", false, "download bounded PhotoKit previews when local image content is missing")
 		format, err := fs.parse(args[1:], false)
 		if err != nil {
 			return err
 		}
-		overrides := map[string]string{}
+		// An explicit empty value must fail even when the environment is valid.
+		var override *string
 		fs.Visit(func(f *flag.Flag) {
-			if _, ok := completionFlags[f.Name]; ok {
-				overrides[f.Name] = f.Value.String()
+			if f.Name == budgetFlag {
+				override = maxTokens
 			}
 		})
-		completion, err := archive.ResolveCompletionConfig(overrides)
+		completion, err := archive.ResolveCompletionConfig(override)
 		if err != nil {
 			return err
 		}
