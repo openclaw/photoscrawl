@@ -143,3 +143,34 @@ func TestTimelineRejectsInvalidBoundsBeforeOpeningDatabase(t *testing.T) {
 		})
 	}
 }
+
+func TestTimelinePreservesSubmillisecondBoundariesAndOrder(t *testing.T) {
+	ctx := t.Context()
+	paths := testPaths(t)
+	const (
+		start  = "2026-05-27T10:00:00.000000001Z"
+		second = "2026-05-27T03:00:00.000000002-07:00"
+		end    = "2026-05-27T10:00:00.000000003Z"
+	)
+	provider := fakeProvider{snapshot: photos.LibrarySnapshot{Provider: "fake", Assets: []photos.Asset{
+		{LocalIdentifier: "legacy", MediaType: "image", CreationDate: "2026-05-27 09:59:59"},
+		{LocalIdentifier: "before", MediaType: "image", CreationDate: "2026-05-27T10:00:00Z"},
+		{LocalIdentifier: "start", MediaType: "image", CreationDate: start},
+		{LocalIdentifier: "second", MediaType: "image", CreationDate: second},
+		{LocalIdentifier: "end", MediaType: "image", CreationDate: end},
+	}}}
+	if _, err := Crawl(ctx, paths, CrawlOptions{LibraryPath: t.TempDir(), Provider: provider}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Timeline(ctx, paths, TimelineOptions{From: start, To: end, IncludeUnlocated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Count != 2 || result.Observations[0].CreatedAt != start || result.Observations[1].CreatedAt != second {
+		t.Fatalf("expected start and second in capture order, got %+v", result)
+	}
+	legacy, err := Timeline(ctx, paths, TimelineOptions{From: "2026-05-27T09:59:59Z", To: "2026-05-27T10:00:00Z", IncludeUnlocated: true})
+	if err != nil || legacy.Count != 1 || legacy.Observations[0].CreatedAt != "2026-05-27 09:59:59" {
+		t.Fatalf("legacy timestamp changed: %+v, %v", legacy, err)
+	}
+}

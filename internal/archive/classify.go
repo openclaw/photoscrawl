@@ -180,6 +180,7 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (result Cl
 	}
 	localModel := strings.TrimSpace(opts.LocalModel)
 	var classifier *localModelClassifier
+	var modelStartedAt time.Time
 	if localModel != "" {
 		localClassifier, err := newLocalModelClassifier(ctx, localModel, opts.LocalModelURL, opts.LocalModelAPI)
 		if err != nil {
@@ -194,7 +195,8 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (result Cl
 		result.LocalModelRequestedEndpoint = localClassifier.endpointURL
 		result.LocalModelNetworkScope = "loopback"
 		result.TransmitsImageBytes = true
-		result.ModelRunID = stableID("model_run", localModelClassifierSource, localModel, localModelPromptVersion, now().UTC().Format(time.RFC3339Nano))
+		modelStartedAt = now().UTC()
+		result.ModelRunID = stableID("model_run", localModelClassifierSource, localModel, localModelPromptVersion, modelStartedAt.Format(time.RFC3339Nano))
 	}
 
 	if reservation == nil {
@@ -334,7 +336,7 @@ func Classify(ctx context.Context, paths Paths, opts ClassifyOptions) (result Cl
 	if classifier != nil {
 		result.LocalModelResponseEndpoints = sortedMapKeys(responseEndpoints)
 		err := db.WithTx(ctx, func(tx *sql.Tx) error {
-			return writeModelRun(ctx, tx, result.ModelRunID, *classifier, responseEndpoints, claimedInputs, result.LocalModelHTTPRequestAttempts, result.LocalModelHTTPResponses, result.ContentClassified, result.ContentClassificationFailures, result.LocalModelDiagnostics, now().UTC())
+			return writeModelRun(ctx, tx, *classifier, result, claimedInputs, modelStartedAt, now().UTC())
 		})
 		if err != nil {
 			return ClassifyResult{}, err

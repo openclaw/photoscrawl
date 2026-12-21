@@ -104,11 +104,17 @@ func TestClassifyLocalModelWritesTypedObservations(t *testing.T) {
 		t.Fatalf("metadata classify result = %#v", metadataOnly)
 	}
 
+	started := fixedClock("2026-05-28T10:15:00Z")()
+	now := started
 	result, err := Classify(ctx, paths, ClassifyOptions{
 		All:           true,
 		LocalModel:    "fixture-vision",
 		LocalModelURL: server.URL,
-		Now:           fixedClock("2026-05-28T10:15:00Z"),
+		Now: func() time.Time {
+			tick := now
+			now = now.Add(time.Second)
+			return tick
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -163,9 +169,12 @@ func TestClassifyLocalModelWritesTypedObservations(t *testing.T) {
 	}
 	defer db.Close()
 	assertObservationFTSWritersMapped(t, db.DB())
-	var runMetadata string
-	if err := db.DB().QueryRowContext(ctx, `select metadata_json from model_run where id = ?`, result.ModelRunID).Scan(&runMetadata); err != nil {
+	var runMetadata, runStart, runEnd string
+	if err := db.DB().QueryRowContext(ctx, `select metadata_json, started_at, completed_at from model_run where id = ?`, result.ModelRunID).Scan(&runMetadata, &runStart, &runEnd); err != nil {
 		t.Fatal(err)
+	}
+	if runStart != started.Format(time.RFC3339Nano) || runEnd <= runStart {
+		t.Fatalf("expected distinct model run times from %s, got %s to %s", started, runStart, runEnd)
 	}
 	if !strings.Contains(runMetadata, `"requested_endpoint":"`+server.URL+`"`) || !strings.Contains(runMetadata, `"response_endpoints":["`+server.URL+`"]`) || !strings.Contains(runMetadata, `"network_scope":"loopback"`) || !strings.Contains(runMetadata, `"http_request_attempts":1`) || !strings.Contains(runMetadata, `"http_responses_received":1`) {
 		t.Fatalf("model run metadata = %s", runMetadata)

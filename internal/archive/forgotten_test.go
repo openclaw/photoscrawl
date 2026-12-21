@@ -3,6 +3,7 @@ package archive
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -214,4 +215,13 @@ func sameForgottenIDs(assets []ForgottenAsset, ids ...string) bool {
 		}
 	}
 	return true
+}
+
+func TestForgottenRejectsUnrepresentableGaps(t *testing.T) {
+	paths := forgottenFixture(t)
+	for _, hours := range []float64{math.NaN(), math.Inf(1), 1e30} {
+		if _, err := Forgotten(t.Context(), paths, ForgottenOptions{GapHours: hours}); err == nil {
+			t.Errorf("accepted gap of %v hours", hours)
+		}
+	}
 }
