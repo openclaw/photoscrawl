@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -323,6 +325,25 @@ func TestCurationQueriesEndToEnd(t *testing.T) {
 	})
 }
 
+func TestRankExplicitIDSelectionBeyondSQLLimit(t *testing.T) {
+	paths := curationFixture(t)
+	empty := writeTestList(t, paths.DataDir, "empty.txt")
+	result, err := Rank(t.Context(), paths, RankOptions{IDsFile: empty})
+	if err != nil || len(result.Groups) != 0 {
+		t.Fatalf("empty selection = %+v, %v", result, err)
+	}
+	var filler []string
+	for i := range maxSQLIdentifierFilters + 1 {
+		filler = append(filler, fmt.Sprintf("absent-%d", i))
+	}
+	ids := writeTestList(t, paths.DataDir, "selected.txt", append(filler, "landscape", "blurry-low")...)
+	excluded := writeTestList(t, paths.DataDir, "excluded.txt", append(filler, "blurry-local/L0/001")...)
+	result, err = Rank(t.Context(), paths, RankOptions{IDsFile: ids, FindOptions: FindOptions{ExcludeIDsFile: excluded}})
+	if err != nil || len(result.Groups) != 1 || len(result.Groups[0].Assets) != 1 || result.Groups[0].BestID != "landscape" {
+		t.Fatalf("large selection = %+v, %v", result, err)
+	}
+}
+
 func TestCurationCommandsKeepUnknownCreationDates(t *testing.T) {
 	ctx, paths := context.Background(), curationFixture(t)
 	found, err := Find(ctx, paths, FindOptions{Limit: 100})
@@ -452,17 +473,10 @@ from face_observation where id = 'face-face-low-Casey'`)
 func writeTestList(t *testing.T, dir, name string, ids ...string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte(joinLines(ids)), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(strings.Join(ids, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
-}
-func joinLines(ids []string) string {
-	out := ""
-	for _, id := range ids {
-		out += id + "\n"
-	}
-	return out
 }
 func sameIDs(as []AssetRow, ids ...string) bool {
 	if len(as) != len(ids) {
@@ -537,7 +551,7 @@ func TestSearchPersonLabelsDoNotMaskDetectedEyeState(t *testing.T) {
 			if mode == "curation" {
 				got, err = loadSignals(ctx, writer.DB())
 			} else {
-				got, err = loadSimilarSignals(ctx, writer.DB(), []string{"burst-open", "burst-closed"})
+				got, err = loadSelectedSignals(ctx, writer.DB(), similarSelection([]string{"burst-open", "burst-closed"}))
 			}
 			if err != nil {
 				t.Fatal(err)

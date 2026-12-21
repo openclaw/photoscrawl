@@ -118,7 +118,7 @@ func ShareCheck(ctx context.Context, paths Paths, options ShareCheckOptions) (Sh
 		if !ok {
 			return ShareCheckResult{}, fmt.Errorf("asset %q not found", requestedID)
 		}
-		if seen[asset.ID] || excludedMatch(asset, excluded) {
+		if seen[asset.ID] || matchesID(asset, excluded) {
 			continue
 		}
 		seen[asset.ID] = true
@@ -175,12 +175,7 @@ func shareCheckAsset(ctx context.Context, db *sql.DB, asset fullAsset, assessmen
 			row.Notes = append(row.Notes, phrase)
 		}
 	}
-	categoryNames := make([]string, 0, len(blocked))
-	for category := range blocked {
-		categoryNames = append(categoryNames, category)
-	}
-	sort.Strings(categoryNames)
-	for _, category := range categoryNames {
+	for _, category := range sortedMapKeys(blocked) {
 		row.Reasons = append(row.Reasons, "privacy category: "+category)
 	}
 	if len(row.Reasons) > 0 {
@@ -189,12 +184,7 @@ func shareCheckAsset(ctx context.Context, db *sql.DB, asset fullAsset, assessmen
 	}
 	var state string
 	err = db.QueryRowContext(ctx, `select state from classification_queue where asset_id = ?`, asset.ID).Scan(&state)
-	if errors.Is(err, sql.ErrNoRows) {
-		row.Status = "unreviewed"
-		row.Reasons = append(row.Reasons, "content classification not completed")
-		return row, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return ShareCheckAsset{}, err
 	}
 	if state != "content_classified" {
@@ -350,12 +340,7 @@ func blockedCategoriesInPhrase(phrase string) []string {
 			}
 		}
 	}
-	out := make([]string, 0, len(blocked))
-	for category := range blocked {
-		out = append(out, category)
-	}
-	sort.Strings(out)
-	return out
+	return sortedMapKeys(blocked)
 }
 
 type categoryMention struct {

@@ -3,7 +3,6 @@ package archive
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -128,7 +127,7 @@ func Similar(ctx context.Context, paths Paths, opts SimilarOptions) (SimilarResu
 		return SimilarResult{}, err
 	}
 
-	features = pruneSimilarFeatures(features, documentCount, 0, seed.MediaType == "image" && seed.hidden == 0)
+	features = pruneSimilarFeatures(features, documentCount, seed.MediaType == "image" && seed.hidden == 0)
 	assets, err := loadSimilarAssets(ctx, db.DB(), sortedMapKeys(features))
 	if err != nil {
 		return SimilarResult{}, err
@@ -150,52 +149,34 @@ func Similar(ctx context.Context, paths Paths, opts SimilarOptions) (SimilarResu
 	// Walk candidates best-first in shortlist-sized batches so photos removed
 	// by the blur check are replaced by the next eligible ones.
 	ranked := rankedSimilarIDs(eligibleFeatures)
-	signalSet := signals{faces: map[string][]faceSignal{}, aesthetic: map[string]sql.NullFloat64{}, focus: map[string]sql.NullFloat64{}, blurriness: map[string]sql.NullFloat64{}}
-	shortlistIDs := make([]string, 0, similarShortlist)
-	for start := 0; start < len(ranked) && len(shortlistIDs) < similarShortlist; start += similarShortlist {
+	signalSet := newSignals()
+	candidates := make([]SimilarAsset, 0, min(len(ranked), similarShortlist))
+	qualityInput := make([]fullAsset, 0, cap(candidates))
+	for start := 0; start < len(ranked) && len(candidates) < similarShortlist; start += similarShortlist {
 		batch := ranked[start:min(start+similarShortlist, len(ranked))]
-		batchSignals, err := loadSimilarSignals(ctx, db.DB(), batch)
+		batchSignals, err := loadSelectedSignals(ctx, db.DB(), similarSelection(batch))
 		if err != nil {
 			return SimilarResult{}, err
 		}
 		signalSet.merge(batchSignals)
 		for _, candidateID := range batch {
-			if len(shortlistIDs) == similarShortlist {
+			if len(candidates) == similarShortlist {
 				break
 			}
-			if includeSimilarSignalCandidate(assetByID[candidateID], signalSet) {
-				shortlistIDs = append(shortlistIDs, candidateID)
+			if blur := batchSignals.blurriness[candidateID]; blur.Valid && blur.Float64 <= defaultBlurMax {
+				continue
 			}
+			asset := assetByID[candidateID]
+			qualityInput = append(qualityInput, asset)
+			candidates = append(candidates, similarAsset(asset, eligibleFeatures[candidateID]))
 		}
-	}
-	features = make(map[string]map[string]similarFeature, len(shortlistIDs))
-	for _, candidateID := range shortlistIDs {
-		features[candidateID] = eligibleFeatures[candidateID]
-	}
-
-	candidates := make([]SimilarAsset, 0, len(shortlistIDs))
-	qualityInput := make([]fullAsset, 0, len(shortlistIDs))
-	qualityAssets := make(map[string]fullAsset, len(features))
-	for _, candidateID := range shortlistIDs {
-		asset := assetByID[candidateID]
-		if !includeSimilarSignalCandidate(asset, signalSet) {
-			continue
-		}
-		qualityAssets[asset.ID] = asset
-		qualityInput = append(qualityInput, asset)
-		candidates = append(candidates, similarAsset(asset, features[asset.ID]))
 	}
 	signalSet = signalSet.withQualityMedians(qualityInput)
 	sort.SliceStable(candidates, func(i, j int) bool {
 		if candidates[i].Score != candidates[j].Score {
 			return candidates[i].Score > candidates[j].Score
 		}
-		a := qualityAssets[candidates[i].ID]
-		b := qualityAssets[candidates[j].ID]
-		if quality := compareQuality(a, b, signalSet, nil); quality != 0 {
-			return quality < 0
-		}
-		return false
+		return compareQuality(assetByID[candidates[i].ID], assetByID[candidates[j].ID], signalSet, nil) < 0
 	})
 	if len(candidates) > limit {
 		candidates = candidates[:limit]
@@ -204,20 +185,14 @@ func Similar(ctx context.Context, paths Paths, opts SimilarOptions) (SimilarResu
 }
 
 func loadSimilarSeed(ctx context.Context, db *sql.DB, id string) (fullAsset, error) {
-	var asset fullAsset
-	var created string
-	err := db.QueryRowContext(ctx, `
-select id, local_identifier, creation_date, media_type, hidden, favorite, width, height,
-       burst_identifier, media_subtypes, timezone_name
-from asset
-where id = ? and deleted_at is null
-`, id).Scan(&asset.ID, &asset.LocalIdentifier, &created, &asset.MediaType, &asset.hidden, &asset.favorite, &asset.width, &asset.height, &asset.burst, &asset.subtypes, &asset.tz)
+	assets, err := loadSelectedAssets(ctx, db, assetSelection{where: "a.id = ? and a.deleted_at is null", args: []any{id}})
 	if err != nil {
 		return fullAsset{}, err
 	}
-	asset.CreationDate = created
-	asset.created = parseAssetCreationDate(created)
-	return asset, nil
+	if len(assets) == 0 {
+		return fullAsset{}, sql.ErrNoRows
+	}
+	return assets[0], nil
 }
 
 func loadSimilarDocumentCount(ctx context.Context, db *sql.DB) (int, error) {
@@ -414,8 +389,8 @@ where source.asset_id = ?
 // pruneSimilarFeatures drops shared labels and people that appear on more than
 // the noise fraction of the library (Apple labels such as "Food" or the
 // library owner's own face). Terms are already frequency-capped when their
-// weights are computed. If requested, the shortlist is applied after pruning.
-func pruneSimilarFeatures(features map[string]map[string]similarFeature, documentCount, shortlist int, seedInCorpus bool) map[string]map[string]similarFeature {
+// weights are computed.
+func pruneSimilarFeatures(features map[string]map[string]similarFeature, documentCount int, seedInCorpus bool) map[string]map[string]similarFeature {
 	keyCounts := map[string]int{}
 	for _, assetFeatures := range features {
 		for key := range assetFeatures {
@@ -440,7 +415,7 @@ func pruneSimilarFeatures(features map[string]map[string]similarFeature, documen
 		}
 		pruned[id] = kept
 	}
-	return shortlistSimilarFeatures(pruned, shortlist)
+	return pruned
 }
 
 func similarFeatureIsCommon(frequency, documentCount int) bool {
@@ -475,17 +450,6 @@ func rankedSimilarIDs(features map[string]map[string]similarFeature) []string {
 	return ids
 }
 
-func shortlistSimilarFeatures(features map[string]map[string]similarFeature, shortlist int) map[string]map[string]similarFeature {
-	if shortlist <= 0 || len(features) <= shortlist {
-		return features
-	}
-	shortlisted := make(map[string]map[string]similarFeature, shortlist)
-	for _, id := range rankedSimilarIDs(features)[:shortlist] {
-		shortlisted[id] = features[id]
-	}
-	return shortlisted
-}
-
 func addSimilarFeature(features map[string]map[string]similarFeature, assetID string, feature similarFeature) {
 	if features[assetID] == nil {
 		features[assetID] = map[string]similarFeature{}
@@ -502,113 +466,26 @@ func similarZeroWeightTerm(term string) bool {
 	return false
 }
 
+func similarSelection(ids []string) assetSelection {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	return assetSelection{where: "a.deleted_at is null and a.id in (" + placeholders + ")", args: args}
+}
+
 func loadSimilarAssets(ctx context.Context, db *sql.DB, ids []string) ([]fullAsset, error) {
 	assets := make([]fullAsset, 0, len(ids))
 	for start := 0; start < len(ids); start += similarCandidateChunk {
-		end := min(start+similarCandidateChunk, len(ids))
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", end-start), ",")
-		args := make([]any, 0, end-start)
-		for _, id := range ids[start:end] {
-			args = append(args, id)
-		}
-		rows, err := db.QueryContext(ctx, `
-select id, local_identifier, creation_date, media_type, hidden, favorite, width, height,
-       burst_identifier, media_subtypes, timezone_name
-from asset
-where deleted_at is null and id in (`+placeholders+`)
-`, args...)
+		batch := ids[start:min(start+similarCandidateChunk, len(ids))]
+		found, err := loadSelectedAssets(ctx, db, similarSelection(batch))
 		if err != nil {
 			return nil, fmt.Errorf("load similar candidate assets: %w", err)
 		}
-		for rows.Next() {
-			var asset fullAsset
-			var created string
-			if err := rows.Scan(&asset.ID, &asset.LocalIdentifier, &created, &asset.MediaType, &asset.hidden, &asset.favorite, &asset.width, &asset.height, &asset.burst, &asset.subtypes, &asset.tz); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			asset.CreationDate = created
-			asset.created = parseAssetCreationDate(created)
-			assets = append(assets, asset)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if err := rows.Close(); err != nil {
-			return nil, err
-		}
+		assets = append(assets, found...)
 	}
 	return assets, nil
-}
-
-func loadSimilarSignals(ctx context.Context, db *sql.DB, ids []string) (signals, error) {
-	s := signals{faces: map[string][]faceSignal{}, aesthetic: map[string]sql.NullFloat64{}, focus: map[string]sql.NullFloat64{}, blurriness: map[string]sql.NullFloat64{}}
-	for start := 0; start < len(ids); start += similarCandidateChunk {
-		end := min(start+similarCandidateChunk, len(ids))
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", end-start), ",")
-		args := make([]any, 0, end-start)
-		for _, id := range ids[start:end] {
-			args = append(args, id)
-		}
-		faceArgs := append([]any{photosLibraryDBFaceSource}, args...)
-		rows, err := db.QueryContext(ctx, `select asset_id, person_label, quality, eyes_closed from face_observation where source = ? and trim(person_label) <> '' and asset_id in (`+placeholders+`)`, faceArgs...)
-		if err != nil {
-			return s, fmt.Errorf("load similar candidate face signals: %w", err)
-		}
-		for rows.Next() {
-			var id string
-			var face faceSignal
-			if err := rows.Scan(&id, &face.label, &face.quality, &face.closed); err != nil {
-				rows.Close()
-				return s, err
-			}
-			s.faces[id] = append(s.faces[id], face)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return s, err
-		}
-		if err := rows.Close(); err != nil {
-			return s, err
-		}
-		rows, err = db.QueryContext(ctx, `select asset_id, value_json from model_observation where observation_type = 'apple_quality_scores' and asset_id in (`+placeholders+`)`, args...)
-		if err != nil {
-			return s, fmt.Errorf("load similar candidate quality signals: %w", err)
-		}
-		for rows.Next() {
-			var id, value string
-			if err := rows.Scan(&id, &value); err != nil {
-				rows.Close()
-				return s, err
-			}
-			var scores map[string]any
-			if err := json.Unmarshal([]byte(value), &scores); err != nil {
-				rows.Close()
-				return s, fmt.Errorf("parse quality scores for asset %q: %w", id, err)
-			}
-			for _, pair := range []struct {
-				name   string
-				values *map[string]sql.NullFloat64
-			}{
-				{"overall_aesthetic", &s.aesthetic},
-				{"sharply_focused_subject", &s.focus},
-				{"media_blurriness", &s.blurriness},
-			} {
-				if value, ok := number(scores[pair.name]); ok {
-					(*pair.values)[id] = sql.NullFloat64{Float64: value, Valid: true}
-				}
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return s, err
-		}
-		if err := rows.Close(); err != nil {
-			return s, err
-		}
-	}
-	return s, nil
 }
 
 func similarAssetFilter(seed fullAsset, excluded map[string]bool, includeSameEvent bool) func(fullAsset) bool {
@@ -620,7 +497,7 @@ func similarAssetFilter(seed fullAsset, excluded map[string]bool, includeSameEve
 		year, month, day = seed.created.In(location).Date()
 	}
 	return func(candidate fullAsset) bool {
-		if candidate.ID == seed.ID || candidate.MediaType != "image" || candidate.hidden != 0 || excludedMatch(candidate, excluded) {
+		if candidate.ID == seed.ID || candidate.MediaType != "image" || candidate.hidden != 0 || matchesID(candidate, excluded) {
 			return false
 		}
 		if !includeSameEvent && seed.burst != "" && candidate.burst == seed.burst {
@@ -641,13 +518,6 @@ func similarAssetFilter(seed fullAsset, excluded map[string]bool, includeSameEve
 		}
 		return !isScreenshotSubtype(candidate.subtypes)
 	}
-}
-
-func includeSimilarSignalCandidate(candidate fullAsset, signalSet signals) bool {
-	if blur, ok := signalSet.blurriness[candidate.ID]; ok && blur.Valid && blur.Float64 <= defaultBlurMax {
-		return false
-	}
-	return true
 }
 
 func similarAsset(asset fullAsset, features map[string]similarFeature) SimilarAsset {

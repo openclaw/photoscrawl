@@ -57,13 +57,7 @@ func Search(ctx context.Context, paths Paths, opts SearchOptions) (SearchResult,
 	if query == "" {
 		return SearchResult{}, errors.New("query is required")
 	}
-	limit := opts.Limit
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 100 {
-		limit = 100
-	}
+	limit := bounded(opts.Limit, 20, 100)
 	db, err := openArchiveReadOnly(ctx, paths.Database)
 	if err != nil {
 		return SearchResult{}, err

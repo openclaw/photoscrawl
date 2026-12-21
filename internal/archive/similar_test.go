@@ -552,7 +552,7 @@ func sameStrings(values []string, wants ...string) bool {
 	return true
 }
 
-func TestPruneSimilarFeaturesDropsCommonLabelsAndShortlists(t *testing.T) {
+func TestPruneSimilarFeaturesDropsCommonLabelsBeforeRanking(t *testing.T) {
 	features := map[string]map[string]similarFeature{}
 	for i := 0; i < 10; i++ {
 		id := fmt.Sprintf("common-%02d", i)
@@ -563,7 +563,7 @@ func TestPruneSimilarFeaturesDropsCommonLabelsAndShortlists(t *testing.T) {
 		"term:object_or_food\x00pasta": {key: "term:object_or_food\x00pasta", weight: 5},
 	}
 	features["second"] = map[string]similarFeature{"term:object_or_food\x00plate": {key: "term:object_or_food\x00plate", weight: 2}}
-	pruned := pruneSimilarFeatures(features, 100, 0, true)
+	pruned := pruneSimilarFeatures(features, 100, true)
 	if _, ok := pruned["common-00"]; ok {
 		t.Fatalf("a label on more than 5%% of the library kept a candidate: %#v", pruned["common-00"])
 	}
@@ -573,9 +573,8 @@ func TestPruneSimilarFeaturesDropsCommonLabelsAndShortlists(t *testing.T) {
 	if len(pruned) != 2 {
 		t.Fatalf("pruned candidates = %d, want 2", len(pruned))
 	}
-	shortlisted := pruneSimilarFeatures(features, 100, 1, true)
-	if _, ok := shortlisted["rare"]; !ok || len(shortlisted) != 1 {
-		t.Fatalf("shortlist kept %#v, want only the highest-scoring candidate", shortlisted)
+	if ids := rankedSimilarIDs(pruned); !sameStrings(ids, "rare", "second") {
+		t.Fatalf("ranking after pruning = %v", ids)
 	}
 }
 

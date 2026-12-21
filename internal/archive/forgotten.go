@@ -91,7 +91,7 @@ func Forgotten(ctx context.Context, paths Paths, o ForgottenOptions) (ForgottenR
 		if asset.MediaType != "image" || asset.hidden != 0 || asset.favoriteBool() {
 			continue
 		}
-		if excludedMatch(asset, excluded) || inAlbums[asset.ID] {
+		if matchesID(asset, excluded) || inAlbums[asset.ID] {
 			continue
 		}
 		if isScreenshotSubtype(asset.subtypes) || hasBlurriness && blurriness.Float64 <= defaultBlurMax {
@@ -177,15 +177,7 @@ func isUserOrSharedAlbumKind(value string) bool {
 }
 
 func groupForgottenCandidates(assets []fullAsset, gap time.Duration) [][]fullAsset {
-	sort.SliceStable(assets, func(i, j int) bool {
-		if assets[i].hasCreationDate() != assets[j].hasCreationDate() {
-			return assets[i].hasCreationDate()
-		}
-		if !assets[i].created.Equal(assets[j].created) {
-			return assets[i].created.Before(assets[j].created)
-		}
-		return assets[i].ID < assets[j].ID
-	})
+	sort.SliceStable(assets, func(i, j int) bool { return earlierAsset(assets[i], assets[j]) })
 	groups := [][]fullAsset{}
 	var current []fullAsset
 	for _, asset := range assets {
