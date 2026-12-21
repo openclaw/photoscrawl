@@ -1,12 +1,13 @@
 package archive
 
-// Read-only curation queries used by people, find, rank, and junk.
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"sort"
@@ -147,89 +148,72 @@ func Find(ctx context.Context, paths Paths, o FindOptions) (FindResult, error) {
 	if o.Rank != "" && o.Rank != "date" && o.Rank != "quality" {
 		return FindResult{}, errors.New("rank must be quality or date")
 	}
-	db, err := openArchiveReadOnly(ctx, paths.Database)
+	assets, scores, err := selectCurationAssets(ctx, paths, o, "")
 	if err != nil {
 		return FindResult{}, err
+	}
+	sortAssets(assets, scores, o.People, o.Rank == "quality")
+	limit := bounded(o.Limit, 50, 500)
+	rows := make([]AssetRow, min(limit, len(assets)))
+	for i := range rows {
+		rows[i] = assets[i].AssetRow
+	}
+	return FindResult{Limit: limit, Assets: rows}, nil
+}
+
+func Rank(ctx context.Context, paths Paths, o RankOptions) (RankResult, error) {
+	assets, scores, err := selectCurationAssets(ctx, paths, o.FindOptions, o.IDsFile)
+	if err != nil {
+		return RankResult{}, err
+	}
+	return groupRank(assets, scores, o)
+}
+
+func selectCurationAssets(ctx context.Context, paths Paths, o FindOptions, idsFile string) ([]fullAsset, signals, error) {
+	db, err := openArchiveReadOnly(ctx, paths.Database)
+	if err != nil {
+		return nil, signals{}, err
 	}
 	defer db.Close()
 	excluded, err := readExcluded(o.ExcludeIDsFile)
 	if err != nil {
-		return FindResult{}, err
-	}
-	selection, err := findAssetSelection(o, nil, excluded)
-	if err != nil {
-		return FindResult{}, err
-	}
-	as, err := loadSelectedAssets(ctx, db.DB(), selection)
-	if err != nil {
-		return FindResult{}, err
-	}
-	s, err := loadSelectedSignals(ctx, db.DB(), selection)
-	if err != nil {
-		return FindResult{}, err
-	}
-	as, err = filterAssets(as, s, o, excluded)
-	if err != nil {
-		return FindResult{}, err
-	}
-	s = s.withQualityMedians(as)
-	sortAssets(as, s, o.People, o.Rank == "quality")
-	limit := bounded(o.Limit, 50, 500)
-	out := FindResult{Limit: limit, Assets: []AssetRow{}}
-	for i, a := range as {
-		if i == limit {
-			break
-		}
-		out.Assets = append(out.Assets, a.AssetRow)
-	}
-	return out, nil
-}
-
-func Rank(ctx context.Context, paths Paths, o RankOptions) (RankResult, error) {
-	db, err := openArchiveReadOnly(ctx, paths.Database)
-	if err != nil {
-		return RankResult{}, err
-	}
-	defer db.Close()
-	ex, err := readExcluded(o.ExcludeIDsFile)
-	if err != nil {
-		return RankResult{}, err
+		return nil, signals{}, err
 	}
 	var wanted map[string]bool
-	if o.IDsFile != "" {
-		ids, e := readIDs(o.IDsFile)
-		if e != nil {
-			return RankResult{}, e
-		}
-		wanted = map[string]bool{}
-		for _, id := range ids {
-			wanted[id] = true
-		}
-	}
-	selection, err := findAssetSelection(o.FindOptions, wanted, ex)
-	if err != nil {
-		return RankResult{}, err
-	}
-	as, err := loadSelectedAssets(ctx, db.DB(), selection)
-	if err != nil {
-		return RankResult{}, err
-	}
-	s, err := loadSelectedSignals(ctx, db.DB(), selection)
-	if err != nil {
-		return RankResult{}, err
-	}
-	if wanted != nil {
-		as = filterIDAssets(as, wanted)
-	} else {
-		as, err = filterAssets(as, s, o.FindOptions, ex)
+	if idsFile != "" {
+		wanted, err = readIDSet(idsFile)
 		if err != nil {
-			return RankResult{}, err
+			return nil, signals{}, err
 		}
 	}
-	as = excludeAssets(as, ex)
-	s = s.withQualityMedians(as)
-	sortAssets(as, s, o.People, true)
-	return groupRank(as, s, o)
+	selection, err := findAssetSelection(o, wanted, excluded)
+	if err != nil {
+		return nil, signals{}, err
+	}
+	assets, err := loadSelectedAssets(ctx, db.DB(), selection)
+	if err != nil {
+		return nil, signals{}, err
+	}
+	scores, err := loadSelectedSignals(ctx, db.DB(), selection)
+	if err != nil {
+		return nil, signals{}, err
+	}
+	// SQL limits the working set. Large ID lists and exact times are handled here.
+	matches := assets[:0]
+	for _, a := range assets {
+		if matchesID(a, excluded) {
+			continue
+		}
+		if wanted != nil {
+			if !matchesID(a, wanted) {
+				continue
+			}
+		} else if !selection.includesDate(a) || !peopleMatch(scores.faces[a.ID], o.People) {
+			continue
+		}
+		matches = append(matches, a)
+	}
+	return matches, scores.withQualityMedians(matches), nil
 }
 
 func Junk(ctx context.Context, paths Paths, o JunkOptions) (JunkResult, error) {
@@ -317,8 +301,9 @@ func loadAssets(ctx context.Context, db *sql.DB) ([]fullAsset, error) {
 }
 
 type assetSelection struct {
-	where string
-	args  []any
+	where    string
+	args     []any
+	from, to sql.NullTime
 }
 
 func loadSelectedAssets(ctx context.Context, db *sql.DB, selection assetSelection) ([]fullAsset, error) {
@@ -330,12 +315,10 @@ func loadSelectedAssets(ctx context.Context, db *sql.DB, selection assetSelectio
 	out := []fullAsset{}
 	for rs.Next() {
 		var a fullAsset
-		var d string
-		if e = rs.Scan(&a.ID, &a.LocalIdentifier, &d, &a.MediaType, &a.hidden, &a.favorite, &a.width, &a.height, &a.burst, &a.subtypes, &a.tz); e != nil {
+		if e = rs.Scan(&a.ID, &a.LocalIdentifier, &a.CreationDate, &a.MediaType, &a.hidden, &a.favorite, &a.width, &a.height, &a.burst, &a.subtypes, &a.tz); e != nil {
 			return nil, e
 		}
-		a.CreationDate = d
-		a.created = parseAssetCreationDate(d)
+		a.created = parseAssetCreationDate(a.CreationDate)
 		out = append(out, a)
 	}
 	return out, rs.Err()
@@ -344,8 +327,17 @@ func loadSignals(ctx context.Context, db *sql.DB) (signals, error) {
 	return loadSelectedSignals(ctx, db, assetSelection{where: "a.deleted_at is null"})
 }
 
+func newSignals() signals {
+	return signals{
+		faces:      map[string][]faceSignal{},
+		aesthetic:  map[string]sql.NullFloat64{},
+		focus:      map[string]sql.NullFloat64{},
+		blurriness: map[string]sql.NullFloat64{},
+	}
+}
+
 func loadSelectedSignals(ctx context.Context, db *sql.DB, selection assetSelection) (signals, error) {
-	s := signals{faces: map[string][]faceSignal{}, aesthetic: map[string]sql.NullFloat64{}, focus: map[string]sql.NullFloat64{}, blurriness: map[string]sql.NullFloat64{}}
+	s := newSignals()
 	// Search-index people labels are not detected faces and have no eye state.
 	faceArgs := append([]any{photosLibraryDBFaceSource}, selection.args...)
 	r, e := db.QueryContext(ctx, `select face_observation.asset_id,face_observation.person_label,face_observation.quality,face_observation.eyes_closed
@@ -389,10 +381,10 @@ where model_observation.observation_type='apple_quality_scores' and `+selection.
 		}
 		for _, pair := range []struct {
 			k string
-			p *map[string]sql.NullFloat64
-		}{{"overall_aesthetic", &s.aesthetic}, {"sharply_focused_subject", &s.focus}, {"media_blurriness", &s.blurriness}} {
+			p map[string]sql.NullFloat64
+		}{{"overall_aesthetic", s.aesthetic}, {"sharply_focused_subject", s.focus}, {"media_blurriness", s.blurriness}} {
 			if x, ok := number(m[pair.k]); ok {
-				(*pair.p)[id] = sql.NullFloat64{Float64: x, Valid: true}
+				pair.p[id] = sql.NullFloat64{Float64: x, Valid: true}
 			}
 		}
 	}
@@ -475,7 +467,7 @@ where observation_type in ('apple_place','apple_venue') and lower(label) like lo
 		clauses = append(clauses, clause)
 		args = append(args, values...)
 	}
-	return assetSelection{where: strings.Join(clauses, " and "), args: args}, nil
+	return assetSelection{where: strings.Join(clauses, " and "), args: args, from: from, to: to}, nil
 }
 
 func identifierFilterSQL(ids map[string]bool, negate bool) (string, []any) {
@@ -488,11 +480,7 @@ func identifierFilterSQL(ids map[string]bool, negate bool) (string, []any) {
 	if len(ids) > maxSQLIdentifierFilters {
 		return "", nil
 	}
-	values := make([]string, 0, len(ids))
-	for id := range ids {
-		values = append(values, id)
-	}
-	sort.Strings(values)
+	values := sortedMapKeys(ids)
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(values)), ",")
 	normalizedLocalID := `case
 when instr(trim(a.local_identifier), '/') > 0 then substr(trim(a.local_identifier), 1, instr(trim(a.local_identifier), '/') - 1)
@@ -511,47 +499,45 @@ end`
 	return match, args
 }
 
-func filterAssets(as []fullAsset, s signals, o FindOptions, ex map[string]bool) ([]fullAsset, error) {
-	from, e := parseDate(o.From, false)
-	if e != nil {
-		return nil, e
+func (selection assetSelection) includesDate(a fullAsset) bool {
+	if !selection.from.Valid && !selection.to.Valid {
+		return true
 	}
-	to, e := parseDate(o.To, true)
-	if e != nil {
-		return nil, e
-	}
-	media := o.Media
-	if media == "" {
-		media = "image"
-	}
-	if media != "image" && media != "video" && media != "any" {
-		return nil, errors.New("media must be image, video, or any")
-	}
-	out := []fullAsset{}
-	for _, a := range as {
-		if excludedMatch(a, ex) || (!o.IncludeHidden && a.hidden != 0) || (media != "any" && a.MediaType != media) || ((from.Valid || to.Valid) && !a.hasCreationDate()) || (from.Valid && a.created.Before(from.Time)) || (to.Valid && a.created.After(to.Time)) || !peopleMatch(s.faces[a.ID], o.People) {
-			continue
-		}
-		out = append(out, a)
-	}
-	return out, nil
+	return a.hasCreationDate() && (!selection.from.Valid || !a.created.Before(selection.from.Time)) && (!selection.to.Valid || !a.created.After(selection.to.Time))
 }
+
 func sortAssets(as []fullAsset, s signals, people []string, quality bool) {
 	sort.SliceStable(as, func(i, j int) bool {
 		if quality {
-			if c := compareQuality(as[i], as[j], s, people); c != 0 {
-				return c < 0
-			}
+			return compareQuality(as[i], as[j], s, people) < 0
 		}
-		if as[i].hasCreationDate() != as[j].hasCreationDate() {
-			return as[i].hasCreationDate()
-		}
-		if !as[i].created.Equal(as[j].created) {
-			return as[i].created.After(as[j].created)
-		}
-		return as[i].ID < as[j].ID
+		return compareNewest(as[i], as[j]) < 0
 	})
 }
+
+func compareNewest(a, b fullAsset) int {
+	if a.hasCreationDate() != b.hasCreationDate() {
+		if a.hasCreationDate() {
+			return -1
+		}
+		return 1
+	}
+	if order := b.created.Compare(a.created); order != 0 {
+		return order
+	}
+	return cmp.Compare(a.ID, b.ID)
+}
+
+func earlierAsset(a, b fullAsset) bool {
+	if a.hasCreationDate() != b.hasCreationDate() {
+		return a.hasCreationDate()
+	}
+	if !a.created.Equal(b.created) {
+		return a.created.Before(b.created)
+	}
+	return a.ID < b.ID
+}
+
 func compareQuality(a, b fullAsset, s signals, people []string) int {
 	if len(people) > 0 {
 		if x, y := openRequested(s.faces[a.ID], people), openRequested(s.faces[b.ID], people); x != y {
@@ -562,28 +548,17 @@ func compareQuality(a, b fullAsset, s signals, people []string) int {
 		return x - y
 	}
 	if x, y := qualityScore(a, s), qualityScore(b, s); x != y {
-		return cmpFloatDesc(x, y)
-	}
-	if a.hasCreationDate() != b.hasCreationDate() {
-		if a.hasCreationDate() {
+		if x > y {
 			return -1
 		}
-		return 1
-	}
-	if !a.created.Equal(b.created) {
-		if a.created.After(b.created) {
-			return -1
+		if x < y {
+			return 1
 		}
-		return 1
+		return 0
 	}
-	if a.ID < b.ID {
-		return -1
-	}
-	if a.ID > b.ID {
-		return 1
-	}
-	return 0
+	return compareNewest(a, b)
 }
+
 func groupRank(as []fullAsset, s signals, o RankOptions) (RankResult, error) {
 	g := o.Group
 	if g == "" {
@@ -609,15 +584,7 @@ func groupRank(as []fullAsset, s signals, o RankOptions) (RankResult, error) {
 			buckets = append(buckets, b)
 		}
 	} else {
-		sort.Slice(as, func(i, j int) bool {
-			if as[i].hasCreationDate() != as[j].hasCreationDate() {
-				return as[i].hasCreationDate()
-			}
-			if !as[i].created.Equal(as[j].created) {
-				return as[i].created.Before(as[j].created)
-			}
-			return as[i].ID < as[j].ID
-		})
+		sort.Slice(as, func(i, j int) bool { return earlierAsset(as[i], as[j]) })
 		var cur []fullAsset
 		var previousDay string
 		for _, a := range as {
@@ -670,7 +637,8 @@ func groupRank(as []fullAsset, s signals, o RankOptions) (RankResult, error) {
 }
 func rankAsset(a fullAsset, s signals, p []string) RankAsset {
 	z := RankAsset{AssetRow: a.AssetRow, Reasons: []string{}, ScoreBreakdown: map[string]any{}}
-	if v := openRequested(s.faces[a.ID], p); len(p) > 0 {
+	if len(p) > 0 {
+		v := openRequested(s.faces[a.ID], p)
 		z.ScoreBreakdown["requested_people_open"] = v
 		if v == len(p) {
 			z.Reasons = append(z.Reasons, fmt.Sprintf("all %d requested people have eyes open", v))
@@ -678,8 +646,9 @@ func rankAsset(a fullAsset, s signals, p []string) RankAsset {
 			z.Reasons = append(z.Reasons, fmt.Sprintf("%d requested people have eyes open", v))
 		}
 	}
-	z.ScoreBreakdown["named_faces_eyes_closed"] = closedCount(s.faces[a.ID])
-	if v := closedCount(s.faces[a.ID]); v > 0 {
+	v := closedCount(s.faces[a.ID])
+	z.ScoreBreakdown["named_faces_eyes_closed"] = v
+	if v > 0 {
 		word := "faces"
 		if v == 1 {
 			word = "face"
@@ -719,13 +688,7 @@ func number(v any) (float64, bool) {
 	return 0, false
 }
 func bounded(v, d, max int) int {
-	if v <= 0 {
-		return d
-	}
-	if v > max {
-		return max
-	}
-	return v
+	return min(defaultInt(v, d), max)
 }
 func defaultInt(v, d int) int {
 	if v <= 0 {
@@ -813,17 +776,24 @@ func isJSONListInput(input string) bool {
 }
 
 func readExcluded(path string) (map[string]bool, error) {
-	m := map[string]bool{}
 	if path == "" {
-		return m, nil
+		return nil, nil
 	}
+	return readIDSet(path)
+}
+
+func readIDSet(path string) (map[string]bool, error) {
+	m := map[string]bool{}
 	ids, e := readIDs(path)
+	if e != nil {
+		return nil, e
+	}
 	for _, id := range ids {
 		m[id] = true
 	}
-	return m, e
+	return m, nil
 }
-func excludedMatch(a fullAsset, m map[string]bool) bool {
+func matchesID(a fullAsset, m map[string]bool) bool {
 	if m[a.ID] || m[a.LocalIdentifier] {
 		return true
 	}
@@ -832,16 +802,7 @@ func excludedMatch(a fullAsset, m map[string]bool) bool {
 func excludeAssets(as []fullAsset, m map[string]bool) []fullAsset {
 	o := []fullAsset{}
 	for _, a := range as {
-		if !excludedMatch(a, m) {
-			o = append(o, a)
-		}
-	}
-	return o
-}
-func filterIDAssets(as []fullAsset, w map[string]bool) []fullAsset {
-	o := []fullAsset{}
-	for _, a := range as {
-		if w[a.ID] || w[a.LocalIdentifier] || w[normalizeAssetLocalIdentifier(a.LocalIdentifier)] {
+		if !matchesID(a, m) {
 			o = append(o, a)
 		}
 	}
@@ -894,16 +855,6 @@ func lowestQuality(fs []faceSignal) (float64, bool) {
 	}
 	return x, ok
 }
-func cmpFloatDesc(x, y float64) int {
-	if x > y {
-		return -1
-	}
-	if x < y {
-		return 1
-	}
-	return 0
-}
-
 func (s signals) withQualityMedians(assets []fullAsset) signals {
 	aesthetic := make([]float64, 0, len(assets))
 	face := make([]float64, 0, len(assets))
@@ -974,20 +925,13 @@ func isScreenshotSubtype(x string) bool {
 	return e == nil && n&(1<<2) != 0
 }
 
-func (s *signals) merge(other signals) {
-	for id, faces := range other.faces {
-		s.faces[id] = faces
-	}
-	for id, value := range other.aesthetic {
-		s.aesthetic[id] = value
-	}
-	for id, value := range other.focus {
-		s.focus[id] = value
-	}
-	for id, value := range other.blurriness {
-		s.blurriness[id] = value
-	}
+func (s signals) merge(other signals) {
+	maps.Copy(s.faces, other.faces)
+	maps.Copy(s.aesthetic, other.aesthetic)
+	maps.Copy(s.focus, other.focus)
+	maps.Copy(s.blurriness, other.blurriness)
 }
+
 func allClosed(fs []faceSignal) bool {
 	if len(fs) == 0 {
 		return false
@@ -1000,20 +944,12 @@ func allClosed(fs []faceSignal) bool {
 	return true
 }
 func allOpen(fs []faceSignal) bool {
-	if len(fs) == 0 {
-		return false
-	}
-	known := false
 	for _, f := range fs {
-		if !f.closed.Valid {
-			return false
-		}
-		known = true
-		if f.closed.Int64 == 1 {
+		if !f.closed.Valid || f.closed.Int64 == 1 {
 			return false
 		}
 	}
-	return known
+	return len(fs) > 0
 }
 
 type eyeSibling struct {
@@ -1033,15 +969,7 @@ func closedEyeSiblings(as []fullAsset, s signals) []eyeSibling {
 			bursts[a.burst] = append(bursts[a.burst], a)
 		}
 	}
-	sort.Slice(images, func(i, j int) bool {
-		if images[i].hasCreationDate() != images[j].hasCreationDate() {
-			return images[i].hasCreationDate()
-		}
-		if !images[i].created.Equal(images[j].created) {
-			return images[i].created.Before(images[j].created)
-		}
-		return images[i].ID < images[j].ID
-	})
+	sort.Slice(images, func(i, j int) bool { return earlierAsset(images[i], images[j]) })
 	datedCount := sort.Search(len(images), func(i int) bool { return !images[i].hasCreationDate() })
 	datedImages := images[:datedCount]
 	out := []eyeSibling{}
@@ -1193,8 +1121,7 @@ where deleted_at is null and resource_type in ('original', 'local_original', 'ph
 		return nil, err
 	}
 	parent := map[string]string{}
-	var findRoot func(string) string
-	findRoot = func(id string) string {
+	findRoot := func(id string) string {
 		root := id
 		for parent[root] != root {
 			root = parent[root]
@@ -1206,17 +1133,8 @@ where deleted_at is null and resource_type in ('original', 'local_original', 'ph
 		}
 		return root
 	}
-	keys := make([]string, 0, len(groupMembers))
-	for key := range groupMembers {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		members := make([]string, 0, len(groupMembers[key]))
-		for id := range groupMembers[key] {
-			members = append(members, id)
-		}
-		sort.Strings(members)
+	for _, key := range sortedMapKeys(groupMembers) {
+		members := sortedMapKeys(groupMembers[key])
 		for _, id := range members {
 			if _, ok := parent[id]; !ok {
 				parent[id] = id
@@ -1266,13 +1184,7 @@ func keeperBefore(a, b fullAsset, s signals) bool {
 	if xok != yok {
 		return xok
 	}
-	if a.hasCreationDate() != b.hasCreationDate() {
-		return a.hasCreationDate()
-	}
-	if !a.created.Equal(b.created) {
-		return a.created.Before(b.created)
-	}
-	return a.ID < b.ID
+	return earlierAsset(a, b)
 }
 
 func assetLocation(name string) *time.Location {
