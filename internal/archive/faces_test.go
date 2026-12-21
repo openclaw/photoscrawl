@@ -62,17 +62,18 @@ func TestFaceSignalDerivations(t *testing.T) {
 	tests := []struct {
 		name string
 		face photosFaceRow
-		want any
+		want *int64
 	}{
-		{"both eyes closed", photosFaceRow{hasLeftEyeClosed: true, hasRightEyeClosed: true, leftEyeClosed: sql.NullInt64{Int64: 1, Valid: true}, rightEyeClosed: sql.NullInt64{Int64: 1, Valid: true}}, 1},
-		{"one eye closed", photosFaceRow{hasLeftEyeClosed: true, hasRightEyeClosed: true, leftEyeClosed: sql.NullInt64{Int64: 1, Valid: true}, rightEyeClosed: sql.NullInt64{Valid: true}}, 1},
-		{"neither eye closed", photosFaceRow{hasLeftEyeClosed: true, hasRightEyeClosed: true, leftEyeClosed: sql.NullInt64{Valid: true}, rightEyeClosed: sql.NullInt64{Valid: true}}, 0},
-		{"one eye open and one uncomputed", photosFaceRow{hasLeftEyeClosed: true, hasRightEyeClosed: true, leftEyeClosed: sql.NullInt64{Valid: true}}, nil},
+		{"both eyes closed", photosFaceRow{leftEyeClosed: sql.NullInt64{Int64: 1, Valid: true}, rightEyeClosed: sql.NullInt64{Int64: 1, Valid: true}}, new(int64(1))},
+		{"one eye closed", photosFaceRow{leftEyeClosed: sql.NullInt64{Int64: 1, Valid: true}, rightEyeClosed: sql.NullInt64{Valid: true}}, new(int64(1))},
+		{"neither eye closed", photosFaceRow{leftEyeClosed: sql.NullInt64{Valid: true}, rightEyeClosed: sql.NullInt64{Valid: true}}, new(int64)},
+		{"one eye open and one uncomputed", photosFaceRow{leftEyeClosed: sql.NullInt64{Valid: true}}, nil},
+		{"only one eye recorded closed", photosFaceRow{leftEyeClosed: sql.NullInt64{Int64: 1, Valid: true}}, new(int64(1))},
 		{"source columns absent", photosFaceRow{}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := faceEyesClosed(tt.face); got != tt.want {
+			if got := faceEyesClosed(tt.face); !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("faceEyesClosed() = %#v, want %#v", got, tt.want)
 			}
 		})

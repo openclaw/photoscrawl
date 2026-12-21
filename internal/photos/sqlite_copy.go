@@ -12,12 +12,18 @@ import (
 	"github.com/openclaw/crawlkit/store"
 )
 
+var sqliteSuffixes = [...]string{"", "-wal", "-journal"}
+
 type sqliteFileState struct {
-	exists      bool
-	size        int64
-	modifiedNS  int64
-	contentHash [sha256.Size]byte
 	info        os.FileInfo
+	contentHash [sha256.Size]byte
+}
+
+func (s sqliteFileState) sameFile(other sqliteFileState) bool {
+	if s.info == nil || other.info == nil {
+		return s.info == nil && other.info == nil
+	}
+	return os.SameFile(s.info, other.info) && s.info.Size() == other.info.Size() && s.info.ModTime().Equal(other.info.ModTime())
 }
 
 // CopySQLite reads source files only; SQLite opens only the private copy.
@@ -51,8 +57,7 @@ func copySQLiteWithVerifier(ctx context.Context, liveDBPath, tempPrefix string, 
 			cleanup()
 			return "", func() {}, err
 		}
-		copied, err := copySQLiteFiles(ctx, liveDBPath, dest, before)
-		if err != nil {
+		if err := copySQLiteFiles(ctx, liveDBPath, dest, before); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
@@ -67,7 +72,7 @@ func copySQLiteWithVerifier(ctx context.Context, liveDBPath, tempPrefix string, 
 			cleanup()
 			return "", func() {}, err
 		}
-		if sqliteFilesStable(before, copied, after) {
+		if sqliteFilesStable(before, after) {
 			if err := verify(ctx, dest); err == nil {
 				return dest, cleanup, nil
 			}
@@ -86,11 +91,10 @@ func copySQLiteWithVerifier(ctx context.Context, liveDBPath, tempPrefix string, 
 
 func statSQLiteFiles(dbPath string) (map[string]sqliteFileState, error) {
 	out := map[string]sqliteFileState{}
-	for _, suffix := range []string{"", "-wal", "-journal"} {
+	for _, suffix := range sqliteSuffixes {
 		path := dbPath + suffix
 		info, err := os.Stat(path)
 		if errors.Is(err, os.ErrNotExist) {
-			out[suffix] = sqliteFileState{}
 			continue
 		}
 		if err != nil {
@@ -99,30 +103,28 @@ func statSQLiteFiles(dbPath string) (map[string]sqliteFileState, error) {
 		if !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("SQLite source must be a regular file")
 		}
-		out[suffix] = sqliteFileState{exists: true, size: info.Size(), modifiedNS: info.ModTime().UnixNano(), info: info}
+		out[suffix] = sqliteFileState{info: info}
 	}
-	if !out[""].exists {
+	if out[""].info == nil {
 		return nil, fmt.Errorf("SQLite source does not exist: %s", dbPath)
 	}
 	return out, nil
 }
 
-func copySQLiteFiles(ctx context.Context, sourceDB, destDB string, before map[string]sqliteFileState) (map[string]sqliteFileState, error) {
-	out := map[string]sqliteFileState{}
-	for _, suffix := range []string{"", "-wal", "-journal"} {
-		if !before[suffix].exists {
-			out[suffix] = sqliteFileState{}
+func copySQLiteFiles(ctx context.Context, sourceDB, destDB string, files map[string]sqliteFileState) error {
+	for _, suffix := range sqliteSuffixes {
+		state := files[suffix]
+		if state.info == nil {
 			continue
 		}
-		digest, err := copyFileWithHash(ctx, sourceDB+suffix, destDB+suffix, before[suffix].size)
+		digest, err := copyFileWithHash(ctx, sourceDB+suffix, destDB+suffix, state.info.Size())
 		if err != nil {
-			return nil, err
+			return err
 		}
-		state := before[suffix]
 		state.contentHash = digest
-		out[suffix] = state
+		files[suffix] = state
 	}
-	return out, nil
+	return nil
 }
 
 func hashSQLiteFiles(ctx context.Context, dbPath string) (map[string]sqliteFileState, error) {
@@ -130,9 +132,9 @@ func hashSQLiteFiles(ctx context.Context, dbPath string) (map[string]sqliteFileS
 	if err != nil {
 		return nil, err
 	}
-	for _, suffix := range []string{"", "-wal", "-journal"} {
+	for _, suffix := range sqliteSuffixes {
 		state := states[suffix]
-		if !state.exists {
+		if state.info == nil {
 			continue
 		}
 		file, err := os.Open(dbPath + suffix)
@@ -140,7 +142,7 @@ func hashSQLiteFiles(ctx context.Context, dbPath string) (map[string]sqliteFileS
 			return nil, fmt.Errorf("open SQLite source %s: %w", dbPath+suffix, err)
 		}
 		digest := sha256.New()
-		_, copyErr := io.Copy(digest, contextReader{ctx, io.LimitReader(file, state.size)})
+		_, copyErr := io.Copy(digest, contextReader{ctx, io.LimitReader(file, state.info.Size())})
 		closeErr := file.Close()
 		if copyErr != nil {
 			return nil, fmt.Errorf("hash SQLite source %s: %w", dbPath+suffix, copyErr)
@@ -155,29 +157,17 @@ func hashSQLiteFiles(ctx context.Context, dbPath string) (map[string]sqliteFileS
 	if err != nil {
 		return nil, err
 	}
-	for suffix, state := range states {
-		after := final[suffix]
-		if state.exists != after.exists || (state.exists && (!os.SameFile(state.info, after.info) ||
-			state.size != after.size || state.modifiedNS != after.modifiedNS)) {
+	for _, suffix := range sqliteSuffixes {
+		if !states[suffix].sameFile(final[suffix]) {
 			return nil, os.ErrNotExist
 		}
 	}
 	return states, nil
 }
 
-func sqliteFilesStable(before, copied, after map[string]sqliteFileState) bool {
-	for _, suffix := range []string{"", "-wal", "-journal"} {
-		if before[suffix].exists != after[suffix].exists || copied[suffix].exists != after[suffix].exists {
-			return false
-		}
-		if !after[suffix].exists {
-			continue
-		}
-		if !os.SameFile(before[suffix].info, after[suffix].info) ||
-			before[suffix].size != after[suffix].size || before[suffix].modifiedNS != after[suffix].modifiedNS {
-			return false
-		}
-		if copied[suffix].contentHash != after[suffix].contentHash {
+func sqliteFilesStable(copied, after map[string]sqliteFileState) bool {
+	for _, suffix := range sqliteSuffixes {
+		if !copied[suffix].sameFile(after[suffix]) || copied[suffix].contentHash != after[suffix].contentHash {
 			return false
 		}
 	}

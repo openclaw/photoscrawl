@@ -24,7 +24,6 @@ type appleSearchRow struct {
 }
 
 type appleSearchCategory struct {
-	ID           int
 	Name         string
 	SemanticKind string
 }
@@ -112,7 +111,7 @@ order by lexeme_id
 			lexemeRows.Close()
 			return err
 		}
-		mappedCategory, ok := leoCategoryToPhotos8(category)
+		mappedCategory, ok := leoCategoriesToPhotos8[category]
 		content = stripAppleSearchString(content)
 		if ok && lexemeType == 1 && content != "" {
 			lexemes[id] = leoLexeme{category: mappedCategory, content: content}
@@ -178,11 +177,6 @@ func decodeLeoLexemeIDs(data []byte) []uint32 {
 	return out
 }
 
-func leoCategoryToPhotos8(category int) (int, bool) {
-	mapped, ok := leoCategoriesToPhotos8[category]
-	return mapped, ok
-}
-
 // Apple changed category IDs with leo.sqlite; osxphotos defines this mapping
 // in _photosdb_process_searchinfo.py:LEO_CATEGORY_TO_PHOTOS8.
 var leoCategoriesToPhotos8 = map[int]int{
@@ -220,61 +214,61 @@ func appleSearchCategoryForID(id int) appleSearchCategory {
 	if category, ok := appleSearchCategoriesPhotos8[id]; ok {
 		return category
 	}
-	return appleSearchCategory{ID: id, Name: "UNKNOWN", SemanticKind: fmt.Sprintf("apple_search_category_%d", id)}
+	return appleSearchCategory{Name: "UNKNOWN", SemanticKind: fmt.Sprintf("apple_search_category_%d", id)}
 }
 
 // Category ids come from osxphotos/_constants.py:SearchCategory_Photos8.
 // Missing ids deliberately fall through to UNKNOWN so new Apple categories still import.
 var appleSearchCategoriesPhotos8 = map[int]appleSearchCategory{
-	1:    {ID: 1, Name: "PLACE_NAME", SemanticKind: "apple_place"},
-	2:    {ID: 2, Name: "STREET", SemanticKind: "apple_place"},
-	3:    {ID: 3, Name: "NEIGHBORHOOD", SemanticKind: "apple_place"},
-	4:    {ID: 4, Name: "LOCALITY_4", SemanticKind: "apple_place"},
-	5:    {ID: 5, Name: "CITY", SemanticKind: "apple_place"},
-	6:    {ID: 6, Name: "SUB_LOCALITY_6", SemanticKind: "apple_place"},
-	7:    {ID: 7, Name: "NAMED_AREA", SemanticKind: "apple_place"},
-	8:    {ID: 8, Name: "LOCALITY_8", SemanticKind: "apple_place"},
-	10:   {ID: 10, Name: "STATE", SemanticKind: "apple_place"},
-	11:   {ID: 11, Name: "STATE_ABBREVIATION", SemanticKind: "apple_place"},
-	12:   {ID: 12, Name: "COUNTRY", SemanticKind: "apple_place"},
-	14:   {ID: 14, Name: "BODY_OF_WATER", SemanticKind: "apple_place"},
-	1000: {ID: 1000, Name: "HOME", SemanticKind: "apple_place"},
-	1001: {ID: 1001, Name: "WORK", SemanticKind: "apple_place"},
-	1100: {ID: 1100, Name: "MONTH", SemanticKind: "apple_date"},
-	1101: {ID: 1101, Name: "YEAR", SemanticKind: "apple_date"},
-	1103: {ID: 1103, Name: "HOLIDAY", SemanticKind: "apple_date"},
-	1104: {ID: 1104, Name: "SEASON", SemanticKind: "apple_date"},
-	1106: {ID: 1106, Name: "TIME_OF_DAY", SemanticKind: "apple_date"},
-	1107: {ID: 1107, Name: "WEEKPART", SemanticKind: "apple_date"},
-	1200: {ID: 1200, Name: "KEYWORDS", SemanticKind: "apple_keyword"},
-	1201: {ID: 1201, Name: "TITLE", SemanticKind: "apple_title"},
-	1202: {ID: 1202, Name: "DESCRIPTION", SemanticKind: "apple_description"},
-	1203: {ID: 1203, Name: "DETECTED_TEXT", SemanticKind: "apple_text"},
-	1205: {ID: 1205, Name: "TEXT_FOUND", SemanticKind: "apple_text"},
-	1300: {ID: 1300, Name: "PERSON", SemanticKind: "apple_person"},
-	1400: {ID: 1400, Name: "ALBUM", SemanticKind: "apple_album"},
-	1500: {ID: 1500, Name: "LABEL", SemanticKind: "apple_label"},
-	1510: {ID: 1510, Name: "RICH_LABEL", SemanticKind: "apple_label"},
-	1600: {ID: 1600, Name: "ACTIVITY", SemanticKind: "apple_activity"},
-	1700: {ID: 1700, Name: "VENUE", SemanticKind: "apple_venue"},
-	1701: {ID: 1701, Name: "VENUE_TYPE", SemanticKind: "apple_venue"},
-	1900: {ID: 1900, Name: "PHOTO_TYPE_PHOTO", SemanticKind: "apple_media_type"},
-	1901: {ID: 1901, Name: "PHOTO_TYPE_VIDEO", SemanticKind: "apple_media_type"},
-	1902: {ID: 1902, Name: "PHOTO_TYPE_RAW", SemanticKind: "apple_media_type"},
-	1905: {ID: 1905, Name: "PHOTO_TYPE_SLOMO", SemanticKind: "apple_media_type"},
-	1906: {ID: 1906, Name: "PHOTO_TYPE_LIVE", SemanticKind: "apple_media_type"},
-	1907: {ID: 1907, Name: "PHOTO_TYPE_SCREENSHOT", SemanticKind: "apple_media_type"},
-	1908: {ID: 1908, Name: "PHOTO_TYPE_PANORAMA", SemanticKind: "apple_media_type"},
-	1909: {ID: 1909, Name: "PHOTO_TYPE_TIMELAPSE", SemanticKind: "apple_media_type"},
-	1912: {ID: 1912, Name: "PHOTO_TYPE_ANIMATED", SemanticKind: "apple_media_type"},
-	1913: {ID: 1913, Name: "PHOTO_TYPE_BURSTS", SemanticKind: "apple_media_type"},
-	1914: {ID: 1914, Name: "PHOTO_TYPE_PORTRAIT", SemanticKind: "apple_media_type"},
-	1915: {ID: 1915, Name: "PHOTO_TYPE_SELFIES", SemanticKind: "apple_media_type"},
-	1916: {ID: 1916, Name: "PHOTO_TYPE_SCREENRECORDINGS", SemanticKind: "apple_media_type"},
-	2000: {ID: 2000, Name: "PHOTO_TYPE_FAVORITES", SemanticKind: "apple_media_type"},
-	2100: {ID: 2100, Name: "PHOTO_NAME", SemanticKind: "apple_photo_name"},
-	2200: {ID: 2200, Name: "SOURCE", SemanticKind: "apple_source"},
-	2300: {ID: 2300, Name: "CAMERA", SemanticKind: "apple_camera"},
+	1:    {Name: "PLACE_NAME", SemanticKind: "apple_place"},
+	2:    {Name: "STREET", SemanticKind: "apple_place"},
+	3:    {Name: "NEIGHBORHOOD", SemanticKind: "apple_place"},
+	4:    {Name: "LOCALITY_4", SemanticKind: "apple_place"},
+	5:    {Name: "CITY", SemanticKind: "apple_place"},
+	6:    {Name: "SUB_LOCALITY_6", SemanticKind: "apple_place"},
+	7:    {Name: "NAMED_AREA", SemanticKind: "apple_place"},
+	8:    {Name: "LOCALITY_8", SemanticKind: "apple_place"},
+	10:   {Name: "STATE", SemanticKind: "apple_place"},
+	11:   {Name: "STATE_ABBREVIATION", SemanticKind: "apple_place"},
+	12:   {Name: "COUNTRY", SemanticKind: "apple_place"},
+	14:   {Name: "BODY_OF_WATER", SemanticKind: "apple_place"},
+	1000: {Name: "HOME", SemanticKind: "apple_place"},
+	1001: {Name: "WORK", SemanticKind: "apple_place"},
+	1100: {Name: "MONTH", SemanticKind: "apple_date"},
+	1101: {Name: "YEAR", SemanticKind: "apple_date"},
+	1103: {Name: "HOLIDAY", SemanticKind: "apple_date"},
+	1104: {Name: "SEASON", SemanticKind: "apple_date"},
+	1106: {Name: "TIME_OF_DAY", SemanticKind: "apple_date"},
+	1107: {Name: "WEEKPART", SemanticKind: "apple_date"},
+	1200: {Name: "KEYWORDS", SemanticKind: "apple_keyword"},
+	1201: {Name: "TITLE", SemanticKind: "apple_title"},
+	1202: {Name: "DESCRIPTION", SemanticKind: "apple_description"},
+	1203: {Name: "DETECTED_TEXT", SemanticKind: "apple_text"},
+	1205: {Name: "TEXT_FOUND", SemanticKind: "apple_text"},
+	1300: {Name: "PERSON", SemanticKind: "apple_person"},
+	1400: {Name: "ALBUM", SemanticKind: "apple_album"},
+	1500: {Name: "LABEL", SemanticKind: "apple_label"},
+	1510: {Name: "RICH_LABEL", SemanticKind: "apple_label"},
+	1600: {Name: "ACTIVITY", SemanticKind: "apple_activity"},
+	1700: {Name: "VENUE", SemanticKind: "apple_venue"},
+	1701: {Name: "VENUE_TYPE", SemanticKind: "apple_venue"},
+	1900: {Name: "PHOTO_TYPE_PHOTO", SemanticKind: "apple_media_type"},
+	1901: {Name: "PHOTO_TYPE_VIDEO", SemanticKind: "apple_media_type"},
+	1902: {Name: "PHOTO_TYPE_RAW", SemanticKind: "apple_media_type"},
+	1905: {Name: "PHOTO_TYPE_SLOMO", SemanticKind: "apple_media_type"},
+	1906: {Name: "PHOTO_TYPE_LIVE", SemanticKind: "apple_media_type"},
+	1907: {Name: "PHOTO_TYPE_SCREENSHOT", SemanticKind: "apple_media_type"},
+	1908: {Name: "PHOTO_TYPE_PANORAMA", SemanticKind: "apple_media_type"},
+	1909: {Name: "PHOTO_TYPE_TIMELAPSE", SemanticKind: "apple_media_type"},
+	1912: {Name: "PHOTO_TYPE_ANIMATED", SemanticKind: "apple_media_type"},
+	1913: {Name: "PHOTO_TYPE_BURSTS", SemanticKind: "apple_media_type"},
+	1914: {Name: "PHOTO_TYPE_PORTRAIT", SemanticKind: "apple_media_type"},
+	1915: {Name: "PHOTO_TYPE_SELFIES", SemanticKind: "apple_media_type"},
+	1916: {Name: "PHOTO_TYPE_SCREENRECORDINGS", SemanticKind: "apple_media_type"},
+	2000: {Name: "PHOTO_TYPE_FAVORITES", SemanticKind: "apple_media_type"},
+	2100: {Name: "PHOTO_NAME", SemanticKind: "apple_photo_name"},
+	2200: {Name: "SOURCE", SemanticKind: "apple_source"},
+	2300: {Name: "CAMERA", SemanticKind: "apple_camera"},
 }
 
 func psiIntsToUUID(uuid0, uuid1 int64) string {

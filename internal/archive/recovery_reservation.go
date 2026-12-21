@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -50,7 +49,7 @@ func ReserveClassification(ctx context.Context, paths Paths, opts ReserveClassif
 	if len(ids) == 0 || len(ids) > 1000 {
 		return ReservationResult{}, errors.New("reserve between 1 and 1000 explicit failed assets")
 	}
-	filename, err := recoveryDatabasePath(paths.Database)
+	filename, err := archiveFilename(paths.Database)
 	if err != nil {
 		return ReservationResult{}, err
 	}
@@ -130,14 +129,6 @@ func ReserveClassification(ctx context.Context, paths Paths, opts ReserveClassif
 	return ReservationResult{Manifest: opts.Output, Reserved: len(ids), ExpiresAt: reservation.ExpiresAt}, nil
 }
 
-func recoveryDatabasePath(path string) (string, error) {
-	p, err := archiveFilename(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Abs(p)
-}
-
 func openRecoveryArchive(ctx context.Context, path string) (*store.Store, error) {
 	return openArchiveStoreWithValidation(ctx, path, func(db *sql.DB) error {
 		present, err := archiveTablesPresent(ctx, db)
@@ -185,7 +176,7 @@ func loadRecoveryReservation(path, database string) (reservation RecoveryReserva
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		return reservation, errors.New("invalid reservation manifest trailer")
 	}
-	filename, err := recoveryDatabasePath(database)
+	filename, err := archiveFilename(database)
 	if err != nil {
 		return reservation, err
 	}

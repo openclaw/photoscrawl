@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/openclaw/crawlkit/store"
-	"github.com/openclaw/photoscrawl/internal/photos"
 )
 
 type ImportAppleOptions struct {
@@ -126,6 +125,13 @@ limit 1
 	return filepath.Join(home, "Pictures", "Photos Library.photoslibrary"), nil
 }
 
-func copyPhotosSQLite(ctx context.Context, liveDBPath string) (string, func(), error) {
-	return photos.CopySQLite(ctx, liveDBPath, "photoscrawl-faces-")
+// Compare imports without their timestamps, but retain the time in stored evidence.
+func appleEvidenceJSON(evidence map[string]any, importedAt time.Time) (stable, payload string, err error) {
+	stable, err = jsonText(evidence)
+	if err != nil {
+		return "", "", err
+	}
+	evidence["imported_at"] = importedAt.Format(time.RFC3339Nano)
+	payload, err = jsonText(evidence)
+	return stable, payload, err
 }

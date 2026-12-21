@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/openclaw/crawlkit/store"
+	"github.com/openclaw/photoscrawl/internal/photos"
 )
 
 const photosLibraryDBFaceSource = "photos_library_db"
@@ -35,32 +36,29 @@ type ImportFacesResult struct {
 }
 
 type photosFaceRow struct {
-	facePK            int64
-	faceUUID          string
-	assetUUID         string
-	personLabel       string
-	personUUID        string
-	nameSource        int64
-	cloudSource       int64
-	quality           sql.NullFloat64
-	blurScore         sql.NullFloat64
-	leftEyeClosed     sql.NullInt64
-	rightEyeClosed    sql.NullInt64
-	smile             sql.NullInt64
-	detectionType     sql.NullInt64
-	hasLeftEyeClosed  bool
-	hasRightEyeClosed bool
-	hasSmile          bool
-	hasDetectionType  bool
-	centerX           sql.NullFloat64
-	centerY           sql.NullFloat64
-	size              sql.NullFloat64
-	sourceWidth       sql.NullInt64
-	sourceHeight      sql.NullInt64
+	facePK         int64
+	faceUUID       string
+	assetUUID      string
+	personLabel    string
+	personUUID     string
+	nameSource     int64
+	cloudSource    int64
+	quality        sql.NullFloat64
+	blurScore      sql.NullFloat64
+	leftEyeClosed  sql.NullInt64
+	rightEyeClosed sql.NullInt64
+	smile          sql.NullInt64
+	detectionType  sql.NullInt64
+
+	hasDetectionType bool
+	centerX          sql.NullFloat64
+	centerY          sql.NullFloat64
+	size             sql.NullFloat64
+	sourceWidth      sql.NullInt64
+	sourceHeight     sql.NullInt64
 }
 
 type photosPerson struct {
-	uuid        string
 	displayName string
 	fullName    string
 }
@@ -79,7 +77,7 @@ func preflightPhotosImports(ctx context.Context, libraryPath string) (facesImpor
 	if _, err := os.Stat(liveDBPath); err != nil {
 		return facesImportInput{}, photoMetadataImportInput{}, fmt.Errorf("find Photos sqlite: %w", err)
 	}
-	snapshotPath, cleanup, err := copyPhotosSQLite(ctx, liveDBPath)
+	snapshotPath, cleanup, err := photos.CopySQLite(ctx, liveDBPath, "photoscrawl-faces-")
 	if err != nil {
 		return facesImportInput{}, photoMetadataImportInput{}, err
 	}
@@ -151,16 +149,16 @@ func writeFacesImport(ctx context.Context, tx *sql.Tx, paths Paths, input facesI
 			return ImportFacesResult{}, nil, err
 		}
 		inserted++
-		if faceEyesClosed(face) != nil {
+		if record.EyesClosed != nil {
 			facesWithEyeState++
 		}
-		if faceSmile(face) != nil {
+		if record.Smile != nil {
 			facesWithSmile++
 		}
-		if faceQuality(face).Valid {
+		if record.Quality != nil {
 			facesWithQuality++
 		}
-		if face.blurScore.Valid {
+		if record.BlurScore != nil {
 			facesWithBlurScore++
 		}
 		if face.hasDetectionType {
@@ -294,9 +292,6 @@ order by f.Z_PK
 		); err != nil {
 			return nil, 0, 0, err
 		}
-		row.hasLeftEyeClosed = faceColumns["ZISLEFTEYECLOSED"]
-		row.hasRightEyeClosed = faceColumns["ZISRIGHTEYECLOSED"]
-		row.hasSmile = faceColumns["ZHASSMILE"]
 		row.hasDetectionType = personColumns["ZDETECTIONTYPE"]
 		out = append(out, row)
 	}
@@ -316,11 +311,11 @@ where coalesce(ZPERSONUUID, '') <> ''
 	out := map[string]photosPerson{}
 	for rows.Next() {
 		var person photosPerson
-		if err := rows.Scan(&person.uuid, &person.displayName, &person.fullName); err != nil {
+		var uuid string
+		if err := rows.Scan(&uuid, &person.displayName, &person.fullName); err != nil {
 			return nil, err
 		}
-		person.uuid = strings.ToUpper(stripAppleSearchString(person.uuid))
-		out[person.uuid] = person
+		out[strings.ToUpper(stripAppleSearchString(uuid))] = person
 	}
 	return out, rows.Err()
 }
@@ -347,21 +342,16 @@ func importedFaceRecord(assetID string, face photosFaceRow, importedAt time.Time
 		"person_uuid":       face.personUUID,
 		"name_source":       face.nameSource,
 		"cloud_name_source": face.cloudSource,
-		"quality":           nullableSQLFloat(face.quality),
-		"blur_score":        nullableSQLFloat(face.blurScore),
-		"left_eye_closed":   nullableSQLInt(face.leftEyeClosed),
-		"right_eye_closed":  nullableSQLInt(face.rightEyeClosed),
-		"has_smile":         nullableSQLInt(face.smile),
-		"detection_type":    nullableSQLInt(face.detectionType),
+		"quality":           floatPointer(face.quality),
+		"blur_score":        floatPointer(face.blurScore),
+		"left_eye_closed":   intPointer(face.leftEyeClosed),
+		"right_eye_closed":  intPointer(face.rightEyeClosed),
+		"has_smile":         intPointer(face.smile),
+		"detection_type":    intPointer(face.detectionType),
 		"person_kind":       facePersonKind(face),
 		"read_only":         true,
 	}
-	evidenceStableJSON, err := jsonText(evidence)
-	if err != nil {
-		return stagedFaceRecord{}, err
-	}
-	evidence["imported_at"] = importedAt.Format(time.RFC3339Nano)
-	evidenceJSON, err := jsonText(evidence)
+	evidenceStableJSON, evidenceJSON, err := appleEvidenceJSON(evidence, importedAt)
 	if err != nil {
 		return stagedFaceRecord{}, err
 	}
@@ -379,8 +369,8 @@ func importedFaceRecord(assetID string, face photosFaceRow, importedAt time.Time
 		Confidence:         1,
 		Quality:            floatPointer(faceQuality(face)),
 		BlurScore:          floatPointer(face.blurScore),
-		EyesClosed:         pointerInt(faceEyesClosed(face)),
-		Smile:              pointerInt(faceSmile(face)),
+		EyesClosed:         faceEyesClosed(face),
+		Smile:              faceSmile(face),
 		BoundingBoxJSON:    boundingJSON,
 		FTSTitle:           face.personLabel,
 		FTSBody:            strings.Join(nonEmpty("person", "face", face.personLabel, photosLibraryDBFaceSource), " "),
@@ -397,31 +387,23 @@ func faceQuality(face photosFaceRow) sql.NullFloat64 {
 	return face.quality
 }
 
-func faceEyesClosed(face photosFaceRow) any {
-	if (!face.hasLeftEyeClosed && !face.hasRightEyeClosed) ||
-		(!face.leftEyeClosed.Valid && !face.rightEyeClosed.Valid) {
-		return nil
-	}
+func faceEyesClosed(face photosFaceRow) *int64 {
 	if (face.leftEyeClosed.Valid && face.leftEyeClosed.Int64 != 0) ||
 		(face.rightEyeClosed.Valid && face.rightEyeClosed.Int64 != 0) {
-		return 1
+		return new(int64(1))
 	}
-	// Open only when both eyes were computed and neither is closed; one
-	// uncomputed eye keeps the combined state unknown.
+	// One open eye and one uncomputed eye leave the combined state unknown.
 	if face.leftEyeClosed.Valid && face.rightEyeClosed.Valid {
-		return 0
+		return new(int64)
 	}
 	return nil
 }
 
-func faceSmile(face photosFaceRow) any {
-	if !face.hasSmile || !face.smile.Valid {
+func faceSmile(face photosFaceRow) *int64 {
+	if !face.smile.Valid {
 		return nil
 	}
-	if face.smile.Int64 != 0 {
-		return 1
-	}
-	return 0
+	return new(int64(boolInt(face.smile.Int64 != 0)))
 }
 
 func facePersonKind(face photosFaceRow) string {

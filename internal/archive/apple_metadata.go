@@ -305,12 +305,7 @@ func stagePhotoMetadataObservation(ctx context.Context, stage *appleStage, asset
 		"values":        value,
 		"read_only":     true,
 	}
-	evidenceStableJSON, err := jsonText(evidence)
-	if err != nil {
-		return err
-	}
-	evidence["imported_at"] = importedAt.Format(time.RFC3339Nano)
-	evidenceJSON, err := jsonText(evidence)
+	evidenceStableJSON, evidenceJSON, err := appleEvidenceJSON(evidence, importedAt)
 	if err != nil {
 		return err
 	}
