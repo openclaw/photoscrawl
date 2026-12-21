@@ -232,9 +232,6 @@ insert into location_observation values ('asset:1', 52.379189, 4.899431, 8.5);
 }
 
 func TestClassifyCompletionFlagsFailBeforeDatabaseMutation(t *testing.T) {
-	for _, name := range []string{"MAX_TOKENS", "REASONING_EFFORT", "REASONING_ENABLED", "REASONING_MAX_TOKENS"} {
-		t.Setenv("PHOTOSCRAWL_LOCAL_MODEL_"+name, "")
-	}
 	for _, tc := range []struct {
 		name string
 		env  string
@@ -242,6 +239,7 @@ func TestClassifyCompletionFlagsFailBeforeDatabaseMutation(t *testing.T) {
 		want string
 	}{
 		{name: "invalid_env", env: "bad", want: "positive integer"},
+		{name: "empty_flag", env: "512", args: []string{"--local-model-max-tokens="}, want: "positive integer"},
 		{name: "invalid_flag", args: []string{"--local-model-max-tokens=0"}, want: "positive integer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -260,9 +258,6 @@ func TestClassifyCompletionFlagsFailBeforeDatabaseMutation(t *testing.T) {
 }
 
 func TestClassifyCompletionFlagOverridesInvalidEnvironment(t *testing.T) {
-	for _, name := range []string{"REASONING_EFFORT", "REASONING_ENABLED", "REASONING_MAX_TOKENS"} {
-		t.Setenv("PHOTOSCRAWL_LOCAL_MODEL_"+name, "")
-	}
 	t.Setenv("PHOTOSCRAWL_LOCAL_MODEL_MAX_TOKENS", "bad")
 	directory := t.TempDir()
 	err := run(context.Background(), []string{"classify", "--db", directory, "--local-model-max-tokens=4096"})

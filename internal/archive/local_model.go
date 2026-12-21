@@ -123,7 +123,6 @@ func (c localModelClassifier) classify(ctx context.Context, imagePath string) (l
 	}
 	recorder := &modelHTTPRecorder{}
 	ctx = context.WithValue(ctx, modelHTTPRecorderKey{}, recorder)
-	sum := sha256.Sum256(data)
 	var response localModelHTTPResponse
 	switch c.api {
 	case localModelAPIOllama:
@@ -133,31 +132,25 @@ func (c localModelClassifier) classify(ctx context.Context, imagePath string) (l
 	default:
 		err = fmt.Errorf("unsupported local model api %q", c.api)
 	}
+	result := localModelResult{Diagnostics: response.Diagnostics, Endpoint: response.Endpoint}
+	result.HTTPRequests, result.HTTPResponses, result.ResponseEndpoints = recorder.snapshot()
 	if err != nil {
-		requests, responses, endpoints := recorder.snapshot()
-		return localModelResult{Diagnostics: response.Diagnostics, Endpoint: response.Endpoint, HTTPRequests: requests, HTTPResponses: responses, ResponseEndpoints: endpoints}, err
+		return result, err
 	}
 	payload, err := parseModelPayload(response.Content)
 	if err != nil {
-		requests, responses, endpoints := recorder.snapshot()
 		if c.api == localModelAPIOpenAI {
 			err = response.Diagnostics.wrap(errors.New("local model returned malformed JSON"))
 		}
-		return localModelResult{Diagnostics: response.Diagnostics, Endpoint: response.Endpoint, HTTPRequests: requests, HTTPResponses: responses, ResponseEndpoints: endpoints}, err
+		return result, err
 	}
-	requests, responses, endpoints := recorder.snapshot()
-	return localModelResult{
-		Diagnostics:       response.Diagnostics,
-		Payload:           payload,
-		RawResponse:       strings.TrimSpace(response.Content),
-		Endpoint:          response.Endpoint,
-		ImageBytes:        int64(len(data)),
-		ImageSHA256:       hex.EncodeToString(sum[:]),
-		Observations:      observationsFromPayload(payload),
-		HTTPRequests:      requests,
-		HTTPResponses:     responses,
-		ResponseEndpoints: endpoints,
-	}, nil
+	sum := sha256.Sum256(data)
+	result.Payload = payload
+	result.RawResponse = strings.TrimSpace(response.Content)
+	result.ImageBytes = int64(len(data))
+	result.ImageSHA256 = hex.EncodeToString(sum[:])
+	result.Observations = observationsFromPayload(payload)
+	return result, nil
 }
 
 func (c localModelClassifier) classifyOllama(ctx context.Context, data []byte) (localModelHTTPResponse, error) {
@@ -264,7 +257,7 @@ func normalizeOpenAIChatURL(value string) string {
 	if value == "" {
 		return defaultOpenAIChatURL
 	}
-	if strings.HasSuffix(value, "/v1/chat/completions") || strings.HasSuffix(value, "/chat/completions") {
+	if strings.HasSuffix(value, "/chat/completions") {
 		return value
 	}
 	if strings.HasSuffix(value, "/v1") {
