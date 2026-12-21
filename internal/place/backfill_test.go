@@ -151,7 +151,7 @@ func TestRunBackfillJobsWriteErrorDoesNotHangSender(t *testing.T) {
 	jobCount := backfillWorkers + extraJobs
 	jobs := make([]backfillKey, jobCount)
 	for i := range jobs {
-		jobs[i] = backfillKey{Index: i, key: fmt.Sprintf("k%d", i)}
+		jobs[i] = backfillKey{Index: i}
 	}
 
 	var seen atomic.Int32

@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"unsafe"
 )
 
@@ -23,10 +24,8 @@ type PhotoKitProvider struct{}
 const absenceCheckBatch = 500
 
 func (PhotoKitProvider) Snapshot(ctx context.Context, libraryPath string) (LibrarySnapshot, error) {
-	select {
-	case <-ctx.Done():
-		return LibrarySnapshot{}, ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		return LibrarySnapshot{}, err
 	}
 
 	cPath := C.CString(libraryPath)
@@ -34,31 +33,18 @@ func (PhotoKitProvider) Snapshot(ctx context.Context, libraryPath string) (Libra
 
 	var cErr *C.char
 	cJSON := C.photoscrawl_photokit_snapshot(cPath, &cErr)
-	if cErr != nil {
-		defer C.free(unsafe.Pointer(cErr))
-		return LibrarySnapshot{}, errors.New(C.GoString(cErr))
-	}
-	if cJSON == nil {
-		return LibrarySnapshot{}, errors.New("PhotoKit returned no snapshot")
-	}
-	defer C.free(unsafe.Pointer(cJSON))
-
-	var snapshot LibrarySnapshot
-	if err := json.Unmarshal([]byte(C.GoString(cJSON)), &snapshot); err != nil {
-		return LibrarySnapshot{}, err
-	}
-	return snapshot, nil
+	return decodePhotoKitJSON[LibrarySnapshot](cJSON, cErr, "PhotoKit returned no snapshot")
 }
 
 // ConfirmAbsent returns the identifiers PhotoKit no longer finds in the
 // library. It needs full Photos access: limited access cannot prove absence.
 func (PhotoKitProvider) ConfirmAbsent(ctx context.Context, localIdentifiers []string) ([]string, error) {
 	var absent []string
-	for start := 0; start < len(localIdentifiers); start += absenceCheckBatch {
+	for identifiers := range slices.Chunk(localIdentifiers, absenceCheckBatch) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		batch, err := photoKitAbsent(localIdentifiers[start:min(start+absenceCheckBatch, len(localIdentifiers))])
+		batch, err := photoKitAbsent(identifiers)
 		if err != nil {
 			return nil, err
 		}
@@ -77,18 +63,22 @@ func photoKitAbsent(localIdentifiers []string) ([]string, error) {
 
 	var cErr *C.char
 	cJSON := C.photoscrawl_photokit_absent(cInput, &cErr)
-	if cErr != nil {
-		defer C.free(unsafe.Pointer(cErr))
-		return nil, errors.New(C.GoString(cErr))
-	}
-	if cJSON == nil {
-		return nil, errors.New("PhotoKit returned no absence result")
-	}
-	defer C.free(unsafe.Pointer(cJSON))
+	return decodePhotoKitJSON[[]string](cJSON, cErr, "PhotoKit returned no absence result")
+}
 
-	var absent []string
-	if err := json.Unmarshal([]byte(C.GoString(cJSON)), &absent); err != nil {
-		return nil, err
+func decodePhotoKitJSON[T any](data, problem *C.char, missing string) (T, error) {
+	var result T
+	if problem != nil {
+		defer C.free(unsafe.Pointer(problem))
+		return result, errors.New(C.GoString(problem))
 	}
-	return absent, nil
+	if data == nil {
+		return result, errors.New(missing)
+	}
+	defer C.free(unsafe.Pointer(data))
+	if err := json.Unmarshal([]byte(C.GoString(data)), &result); err != nil {
+		var zero T
+		return zero, err
+	}
+	return result, nil
 }

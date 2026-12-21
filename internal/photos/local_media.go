@@ -54,7 +54,7 @@ func (index LocalMediaIndex) Attach(snapshot *LibrarySnapshot) {
 		assigned := false
 		for resourceIndex := range asset.Resources {
 			resource := &asset.Resources[resourceIndex]
-			if assigned || !classifiableResource(*resource) {
+			if !classifiableResource(*resource) {
 				continue
 			}
 			resource.LocalPath = candidate.Path
@@ -73,6 +73,7 @@ func (index LocalMediaIndex) Attach(snapshot *LibrarySnapshot) {
 			resource.Metadata["local_path_class"] = candidate.Class
 			resource.Metadata["local_path_source"] = "photos_library_package"
 			assigned = true
+			break
 		}
 		if !assigned && asset.MediaType == "image" {
 			asset.Resources = append(asset.Resources, Resource{
@@ -115,7 +116,7 @@ func BuildLocalMediaIndex(libraryPath string) (LocalMediaIndex, error) {
 			if err != nil {
 				return err
 			}
-			if entry.IsDir() || !classifiablePath(path) {
+			if entry.IsDir() || utiForPath(path) == "public.image" {
 				return nil
 			}
 			uuid := mediaUUID(filepath.Base(path))
@@ -179,20 +180,8 @@ func classifiableResource(resource Resource) bool {
 		strings.Contains(value, "png")
 }
 
-func classifiablePath(path string) bool {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".jpg", ".jpeg", ".png", ".heic":
-		return true
-	default:
-		return false
-	}
-}
-
 func mediaUUID(value string) string {
 	value = strings.ToUpper(strings.TrimSpace(value))
-	if len(value) < 36 {
-		return ""
-	}
 	for start := 0; start <= len(value)-36; start++ {
 		candidate := value[start : start+36]
 		if isUUID(candidate) {

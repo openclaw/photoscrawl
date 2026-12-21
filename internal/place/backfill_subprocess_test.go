@@ -32,7 +32,7 @@ func runRawContextTestChild() error {
 	if err := fs.Parse(os.Args[2:]); err != nil {
 		return err
 	}
-	if fs.NArg() != 0 || *inputPath != "-" || *radius != backfillRadiusMeters {
+	if fs.NArg() != 0 || *inputPath != "-" || *radius != defaultRadiusMeters {
 		return fmt.Errorf("expected stdin input and explicit backfill radius, got %v", os.Args[2:])
 	}
 	var input Input
@@ -130,7 +130,7 @@ from location_observation where asset_id = 'asset:1';
 		if err := json.Unmarshal(data, &result); err != nil {
 			t.Fatal(err)
 		}
-		if !sameCoordinate(result.Input.Location.Latitude, want[i].Latitude) || !sameCoordinate(result.Input.Location.Longitude, want[i].Longitude) || result.Input.AccuracyMeters != 8.5 || result.RadiusMeters != backfillRadiusMeters {
+		if !sameCoordinate(result.Input.Location.Latitude, want[i].Latitude) || !sameCoordinate(result.Input.Location.Longitude, want[i].Longitude) || result.Input.AccuracyMeters != 8.5 || result.RadiusMeters != defaultRadiusMeters {
 			t.Fatalf("unexpected raw result: %+v", result)
 		}
 		if !outputMatches(path, key) {

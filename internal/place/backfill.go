@@ -15,11 +15,10 @@ import (
 )
 
 const (
-	backfillRadiusMeters = defaultRadiusMeters
-	backfillMaxAttempts  = 4
-	backfillWorkers      = 4
-	backfillStartEvery   = 1500 * time.Millisecond
-	backfillCooldown     = 2 * time.Minute
+	backfillMaxAttempts = 4
+	backfillWorkers     = 4
+	backfillStartEvery  = 1500 * time.Millisecond
+	backfillCooldown    = 2 * time.Minute
 )
 
 type BackfillOptions struct {
@@ -56,7 +55,6 @@ type backfillKey struct {
 	RepresentativeAssetID string  `json:"representative_asset_id"`
 	FirstSeen             string  `json:"first_seen,omitempty"`
 	LastSeen              string  `json:"last_seen,omitempty"`
-	key                   string
 }
 
 type backfillError struct {
@@ -107,7 +105,6 @@ func Backfill(ctx context.Context, opts BackfillOptions) (BackfillResult, error)
 	}
 
 	state := &backfillRunState{
-		startedAt:    startedAt,
 		outputDir:    opts.OutputDir,
 		progressPath: filepath.Join(opts.OutputDir, "logs", "progress.tsv"),
 		result: BackfillResult{
@@ -117,7 +114,7 @@ func Backfill(ctx context.Context, opts BackfillOptions) (BackfillResult, error)
 			StartedAt:          startedAt,
 			LocatedAssets:      locatedAssets,
 			LocationKeys:       len(keys),
-			RadiusMeters:       backfillRadiusMeters,
+			RadiusMeters:       defaultRadiusMeters,
 			MaxAttemptsPerKey:  backfillMaxAttempts,
 			Workers:            backfillWorkers,
 			ProviderStartEvery: backfillStartEvery.String(),
@@ -139,7 +136,8 @@ func Backfill(ctx context.Context, opts BackfillOptions) (BackfillResult, error)
 				return state.result, err
 			}
 		}
-		if err := runBackfillRound(ctx, jobs, attempt, state); err != nil {
+		state.limiter = &backfillLimiter{interval: backfillStartEvery}
+		if err := runBackfillJobs(ctx, jobs, attempt, state, attemptBackfillKey); err != nil {
 			return state.result, err
 		}
 	}
@@ -155,16 +153,10 @@ func Backfill(ctx context.Context, opts BackfillOptions) (BackfillResult, error)
 
 type backfillRunState struct {
 	mu           sync.Mutex
-	startedAt    time.Time
 	outputDir    string
 	progressPath string
 	result       BackfillResult
 	limiter      *backfillLimiter
-}
-
-func runBackfillRound(ctx context.Context, jobs []backfillKey, attempt int, state *backfillRunState) error {
-	state.limiter = &backfillLimiter{interval: backfillStartEvery}
-	return runBackfillJobs(ctx, jobs, attempt, state, attemptBackfillKey)
 }
 
 func runBackfillJobs(ctx context.Context, jobs []backfillKey, attempt int, state *backfillRunState, attemptFn func(context.Context, backfillKey, int, *backfillRunState) error) error {
@@ -274,9 +266,11 @@ func attemptBackfillKey(ctx context.Context, key backfillKey, attempt int, state
 	}
 	if err != nil {
 		attemptRecord.Error = err.Error()
-		if appendErr := appendAttempt(filepath.Join(state.outputDir, "attempts", key.filename()+".jsonl"), attemptRecord); appendErr != nil {
-			return appendErr
-		}
+	}
+	if appendErr := appendAttempt(filepath.Join(state.outputDir, "attempts", key.filename()+".jsonl"), attemptRecord); appendErr != nil {
+		return appendErr
+	}
+	if err != nil {
 		final := attempt >= backfillMaxAttempts
 		failure := backfillError{
 			Index:         key.Index,
@@ -297,9 +291,6 @@ func attemptBackfillKey(ctx context.Context, key backfillKey, attempt int, state
 		state.recordAttempt(false)
 		return nil
 	}
-	if err := appendAttempt(filepath.Join(state.outputDir, "attempts", key.filename()+".jsonl"), attemptRecord); err != nil {
-		return err
-	}
 	if err := writeJSONFile(filepath.Join(state.outputDir, "outputs", key.filename()+".json"), result); err != nil {
 		return err
 	}
@@ -317,7 +308,7 @@ func rawAppleResultSubprocess(ctx context.Context, input Input) (Result, error) 
 	if err != nil {
 		return Result{}, err
 	}
-	cmd := exec.CommandContext(ctx, executable, RawContextCommand, "--input", "-", "--radius", fmt.Sprint(backfillRadiusMeters))
+	cmd := exec.CommandContext(ctx, executable, RawContextCommand, "--input", "-", "--radius", fmt.Sprint(defaultRadiusMeters))
 	cmd.Stdin = bytes.NewReader(data)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
@@ -349,7 +340,7 @@ func (state *backfillRunState) recordAttempt(success bool) {
 	if state.result.ProviderAttempts%100 != 0 {
 		return
 	}
-	_ = appendProgress(state.progressPath, state.startedAt, state.result)
+	_ = appendProgress(state.progressPath, state.result.StartedAt, state.result)
 }
 
 func (state *backfillRunState) recordCooldown() {

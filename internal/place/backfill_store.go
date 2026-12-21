@@ -3,19 +3,18 @@ package place
 import (
 	"bufio"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"github.com/openclaw/crawlkit/store"
 )
 
 func ensureBackfillDirs(outDir string) error {
@@ -92,23 +91,26 @@ func countFinalErrors(outDir string, keys []backfillKey) int {
 }
 
 func loadBackfillKeys(ctx context.Context, dbPath string) ([]backfillKey, int, error) {
-	if _, err := os.Stat(dbPath); err != nil {
+	filename, err := filepath.Abs(dbPath)
+	if err != nil {
 		return nil, 0, err
 	}
-	db, err := sql.Open("sqlite", readOnlySQLiteDSN(dbPath))
+	db, err := store.OpenReadOnly(ctx, filename)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer db.Close()
-	assetFilter := ""
-	hasDeletedAt, err := sqliteTableHasColumn(ctx, db, "asset", "deleted_at")
-	if err != nil {
+
+	// Older archives predate tombstones.
+	var hasDeletedAt bool
+	if err := db.DB().QueryRowContext(ctx, "select exists(select 1 from pragma_table_info('asset') where name = 'deleted_at')").Scan(&hasDeletedAt); err != nil {
 		return nil, 0, err
 	}
+	assetFilter := ""
 	if hasDeletedAt {
 		assetFilter = "a.deleted_at is null and "
 	}
-	rows, err := db.QueryContext(ctx, `
+	rows, err := db.DB().QueryContext(ctx, `
 select a.id, a.creation_date, l.latitude, l.longitude, coalesce(l.horizontal_accuracy, 0)
 from location_observation l
 join asset a on a.id = l.asset_id
@@ -139,7 +141,6 @@ order by l.latitude, l.longitude, coalesce(l.horizontal_accuracy, 0), a.creation
 				RepresentativeAssetID: assetID,
 				FirstSeen:             takenAt,
 				LastSeen:              takenAt,
-				key:                   key,
 			}
 			continue
 		}
@@ -156,44 +157,12 @@ order by l.latitude, l.longitude, coalesce(l.horizontal_accuracy, 0), a.creation
 		return nil, 0, err
 	}
 	keys := make([]backfillKey, 0, len(byKey))
-	for _, key := range byKey {
+	for _, coordinate := range slices.Sorted(maps.Keys(byKey)) {
+		key := byKey[coordinate]
+		key.Index = len(keys)
 		keys = append(keys, *key)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		return keys[i].key < keys[j].key
-	})
-	for i := range keys {
-		keys[i].Index = i
-	}
 	return keys, locatedAssets, nil
-}
-
-func sqliteTableHasColumn(ctx context.Context, db *sql.DB, table, column string) (bool, error) {
-	rows, err := db.QueryContext(ctx, "pragma table_info(\""+table+"\")")
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var cid, notNull, primaryKey int
-		var name, columnType string
-		var defaultValue any
-		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			return false, err
-		}
-		if name == column {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
-}
-
-func readOnlySQLiteDSN(path string) string {
-	u := url.URL{Scheme: "file", Path: path}
-	q := u.Query()
-	q.Set("mode", "ro")
-	u.RawQuery = q.Encode()
-	return u.String()
 }
 
 func coordinateKey(lat, lon, accuracy float64) string {
