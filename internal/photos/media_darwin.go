@@ -14,7 +14,6 @@ import "C"
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -33,10 +32,8 @@ func ExportOriginalResourceLimited(ctx context.Context, localIdentifier, destina
 }
 
 func exportOriginalResource(ctx context.Context, localIdentifier, destinationPath string, allowNetwork bool, maxBytes int64) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	cIdentifier := C.CString(localIdentifier)
 	defer C.free(unsafe.Pointer(cIdentifier))
@@ -118,10 +115,8 @@ func (photoKitPreviewExportBridge) export(localIdentifier, destinationPath strin
 }
 
 func exportImagePreview(ctx context.Context, localIdentifier, destinationPath string, maxDimension int, allowNetwork bool, bridge previewExportBridge) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(destinationPath), 0o755); err != nil {
 		return err
@@ -147,10 +142,8 @@ func exportImagePreview(ctx context.Context, localIdentifier, destinationPath st
 }
 
 func RenderCanonicalJPEG(ctx context.Context, sourcePath, destinationPath string, quality float64) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(destinationPath), 0o755); err != nil {
 		return err
@@ -173,30 +166,15 @@ func RenderCanonicalJPEG(ctx context.Context, sourcePath, destinationPath string
 }
 
 func ImageMetadata(ctx context.Context, sourcePath string) (map[string]any, error) {
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	cSource := C.CString(sourcePath)
 	defer C.free(unsafe.Pointer(cSource))
 
 	var cErr *C.char
 	cJSON := C.photoscrawl_image_metadata_json(cSource, &cErr)
-	if cErr != nil {
-		defer C.free(unsafe.Pointer(cErr))
-		return nil, errors.New(C.GoString(cErr))
-	}
-	if cJSON == nil {
-		return nil, errors.New("image metadata returned no JSON")
-	}
-	defer C.free(unsafe.Pointer(cJSON))
-
-	var out map[string]any
-	if err := json.Unmarshal([]byte(C.GoString(cJSON)), &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return decodePhotoKitJSON[map[string]any](cJSON, cErr, "image metadata returned no JSON")
 }
 
 func boolInt(value bool) C.int {

@@ -215,11 +215,9 @@ static NSArray *pcResources(PHAsset *asset) {
 static NSInteger pcOriginalResourceRank(PHAssetResourceType type) {
   switch (type) {
     case PHAssetResourceTypeFullSizePhoto:
-      return 1;
     case PHAssetResourceTypeFullSizeVideo:
       return 1;
     case PHAssetResourceTypePhoto:
-      return 2;
     case PHAssetResourceTypeVideo:
       return 2;
     case PHAssetResourceTypeAlternatePhoto:
@@ -288,21 +286,12 @@ static NSDictionary *pcAlbumDictionary(PHAssetCollection *collection, NSDictiona
   };
 }
 
-static void pcAddAlbum(NSMutableArray *albums, NSMutableSet *albumIDs, NSDictionary *album) {
-  NSString *albumID = pcString(album[@"album_id"]);
-  if ([albumIDs containsObject:albumID]) {
-    return;
-  }
-  [albumIDs addObject:albumID];
-  [albums addObject:album];
-}
-
 static void pcIndexCollectionMemberships(PHFetchResult<PHAssetCollection *> *collections,
                                          NSDictionary *folderPaths,
                                          NSMutableDictionary *membershipsByAssetID) {
   [collections enumerateObjectsUsingBlock:^(PHAssetCollection *collection, NSUInteger idx, BOOL *stop) {
     NSDictionary *album = pcAlbumDictionary(collection, folderPaths);
-    PHFetchOptions *assetOptions = [[PHFetchOptions alloc] init];
+    PHFetchOptions *assetOptions = [[[PHFetchOptions alloc] init] autorelease];
     assetOptions.includeAssetSourceTypes = PHAssetSourceTypeUserLibrary |
         PHAssetSourceTypeCloudShared | PHAssetSourceTypeiTunesSynced;
     PHFetchResult<PHAsset *> *assets = [PHAsset fetchAssetsInAssetCollection:collection options:assetOptions];
@@ -342,7 +331,11 @@ static NSArray *pcAlbums(NSArray *knownAlbums) {
   NSMutableArray *out = [NSMutableArray array];
   NSMutableSet *albumIDs = [NSMutableSet set];
   for (NSDictionary *album in knownAlbums) {
-    pcAddAlbum(out, albumIDs, album);
+    NSString *albumID = pcString(album[@"album_id"]);
+    if (![albumIDs containsObject:albumID]) {
+      [albumIDs addObject:albumID];
+      [out addObject:album];
+    }
   }
   [out sortUsingComparator:^NSComparisonResult(NSDictionary *left, NSDictionary *right) {
     return [pcString(left[@"album_id"]) compare:pcString(right[@"album_id"])];
@@ -364,13 +357,8 @@ static NSDictionary *pcAssetDictionary(PHAsset *asset, NSArray *knownAlbums) {
   entry[@"duration_seconds"] = @(asset.duration);
   entry[@"favorite"] = @(asset.favorite);
   entry[@"hidden"] = @(asset.hidden);
-  if (@available(macOS 10.15, *)) {
-    entry[@"burst_identifier"] = pcString(asset.burstIdentifier);
-    entry[@"represents_burst"] = @(asset.representsBurst);
-  } else {
-    entry[@"burst_identifier"] = @"";
-    entry[@"represents_burst"] = @NO;
-  }
+  entry[@"burst_identifier"] = pcString(asset.burstIdentifier);
+  entry[@"represents_burst"] = @(asset.representsBurst);
   NSDictionary *location = pcLocationDictionary(asset.location);
   if (location != nil) {
     entry[@"location"] = location;
@@ -385,18 +373,16 @@ static NSDictionary *pcAssetDictionary(PHAsset *asset, NSArray *knownAlbums) {
 }
 
 static PHFetchOptions *pcLibraryFetchOptions(void) {
-  PHFetchOptions *options = [[PHFetchOptions alloc] init];
+  PHFetchOptions *options = [[[PHFetchOptions alloc] init] autorelease];
   options.includeHiddenAssets = YES;
   options.wantsIncrementalChangeDetails = NO;
   options.includeAssetSourceTypes = PHAssetSourceTypeUserLibrary |
       PHAssetSourceTypeCloudShared | PHAssetSourceTypeiTunesSynced;
-  if (@available(macOS 10.15, *)) {
-    options.includeAllBurstAssets = YES;
-  }
+  options.includeAllBurstAssets = YES;
   return options;
 }
 
-static char *pcCopyJSON(id object, NSString *what, char **errorOut) {
+static char *pcCopyJSON(id object, NSString *what, NSString *allocationError, char **errorOut) {
   NSError *jsonError = nil;
   NSData *data = [NSJSONSerialization dataWithJSONObject:object options:0 error:&jsonError];
   if (data == nil) {
@@ -405,7 +391,7 @@ static char *pcCopyJSON(id object, NSString *what, char **errorOut) {
   }
   char *json = malloc(data.length + 1);
   if (json == NULL) {
-    pcSetError(errorOut, [NSString stringWithFormat:@"allocate %@", what]);
+    pcSetError(errorOut, allocationError);
     return NULL;
   }
   memcpy(json, data.bytes, data.length);
@@ -419,11 +405,6 @@ char *photoscrawl_photokit_snapshot(const char *libraryPath, char **errorOut) {
       *errorOut = NULL;
     }
     @try {
-      if (!@available(macOS 10.15, *)) {
-        pcSetError(errorOut, @"PhotoKit crawl requires macOS 10.15 or newer");
-        return NULL;
-      }
-
       NSString *path = libraryPath == NULL ? @"" : [NSString stringWithUTF8String:libraryPath];
       BOOL isDirectory = NO;
       if (path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDirectory] || !isDirectory) {
@@ -467,7 +448,7 @@ char *photoscrawl_photokit_snapshot(const char *libraryPath, char **errorOut) {
         @"library_path_note": @"PhotoKit enumerates the active system Photos library; this path is recorded as the requested source."
       };
       snapshot[@"assets"] = assets;
-      return pcCopyJSON(snapshot, @"PhotoKit snapshot", errorOut);
+      return pcCopyJSON(snapshot, @"PhotoKit snapshot", @"allocate PhotoKit snapshot", errorOut);
     } @catch (NSException *exception) {
       pcSetError(errorOut, [NSString stringWithFormat:@"PhotoKit snapshot failed with %@: %@",
           pcString(exception.name), pcString(exception.reason)]);
@@ -513,7 +494,7 @@ char *photoscrawl_photokit_absent(const char *identifiersJSON, char **errorOut) 
           [absent addObject:identifier];
         }
       }
-      return pcCopyJSON(absent, @"PhotoKit absent assets", errorOut);
+      return pcCopyJSON(absent, @"PhotoKit absent assets", @"allocate PhotoKit absent assets", errorOut);
     } @catch (NSException *exception) {
       pcSetError(errorOut, [NSString stringWithFormat:@"PhotoKit absence check failed with %@: %@",
           pcString(exception.name), pcString(exception.reason)]);
@@ -594,10 +575,6 @@ int photoscrawl_export_image_preview(const char *localIdentifier, const char *de
   @autoreleasepool {
     if (errorOut != NULL) {
       *errorOut = NULL;
-    }
-    if (!@available(macOS 10.15, *)) {
-      pcSetError(errorOut, @"PhotoKit preview export requires macOS 10.15 or newer");
-      return 0;
     }
     if (photoscrawl_export_cancelled(exportControl)) {
       pcSetError(errorOut, @"PhotoKit preview request was cancelled");
@@ -821,20 +798,6 @@ char *photoscrawl_image_metadata_json(const char *sourcePath, char **errorOut) {
     if (properties == nil) {
       properties = @{};
     }
-    id safe = pcJSONSafe(properties);
-    NSError *jsonError = nil;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:safe options:0 error:&jsonError];
-    if (data == nil) {
-      pcSetError(errorOut, [NSString stringWithFormat:@"encode image metadata: %@", jsonError.localizedDescription]);
-      return NULL;
-    }
-    char *json = malloc(data.length + 1);
-    if (json == NULL) {
-      pcSetError(errorOut, @"allocate image metadata JSON");
-      return NULL;
-    }
-    memcpy(json, data.bytes, data.length);
-    json[data.length] = '\0';
-    return json;
+    return pcCopyJSON(pcJSONSafe(properties), @"image metadata", @"allocate image metadata JSON", errorOut);
   }
 }

@@ -109,16 +109,6 @@ static NSDictionary *pcPlaceMapItemAddress(MKMapItem *item, NSString *source) AP
 }
 #endif
 
-static NSDictionary *pcPlaceCoordinate(CLLocation *location) {
-  if (location == nil) {
-    return nil;
-  }
-  return @{
-    @"latitude": @(location.coordinate.latitude),
-    @"longitude": @(location.coordinate.longitude)
-  };
-}
-
 static NSDictionary *pcPlaceCandidate(MKMapItem *item, CLLocation *origin) {
   if (item == nil) {
     return nil;
@@ -130,9 +120,7 @@ static NSDictionary *pcPlaceCandidate(MKMapItem *item, CLLocation *origin) {
 
   NSMutableDictionary *candidate = [NSMutableDictionary dictionary];
   candidate[@"name"] = name;
-  if (@available(macOS 10.15, *)) {
-    pcPlaceSetString(candidate, @"category", item.pointOfInterestCategory);
-  }
+  pcPlaceSetString(candidate, @"category", item.pointOfInterestCategory);
   CLLocation *location = nil;
   NSDictionary *address = nil;
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
@@ -151,10 +139,10 @@ static NSDictionary *pcPlaceCandidate(MKMapItem *item, CLLocation *origin) {
   }
   if (location != nil && origin != nil) {
     candidate[@"distance_m"] = @([location distanceFromLocation:origin]);
-    NSDictionary *coordinate = pcPlaceCoordinate(location);
-    if (coordinate != nil) {
-      candidate[@"coordinate"] = coordinate;
-    }
+    candidate[@"coordinate"] = @{
+      @"latitude": @(location.coordinate.latitude),
+      @"longitude": @(location.coordinate.longitude)
+    };
   }
   if (address != nil) {
     candidate[@"address"] = address;
@@ -193,7 +181,7 @@ char *photoscrawl_place_context_json(const char *requestJSON, char **errorOut) {
     if (radius <= 0) {
       radius = 150;
     }
-    CLLocation *origin = [[CLLocation alloc] initWithLatitude:latitude longitude:longitude];
+    CLLocation *origin = [[[CLLocation alloc] initWithLatitude:latitude longitude:longitude] autorelease];
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
     NSMutableArray *candidates = [NSMutableArray array];
 
@@ -208,34 +196,25 @@ char *photoscrawl_place_context_json(const char *requestJSON, char **errorOut) {
         geocodeError = [error retain];
         geocodeDone = YES;
       }];
+      BOOL ok = NO;
       if (!pcPlaceWait(&geocodeDone, 20.0)) {
         [request cancel];
         pcPlaceSetError(errorOut, @"Apple reverse geocode timed out");
-        [mapItems release];
-        [geocodeError release];
-        [request release];
-        return NULL;
       } else if (geocodeError != nil) {
         pcPlaceSetError(errorOut, [NSString stringWithFormat:@"Apple reverse geocode failed: %@", geocodeError.localizedDescription]);
-        [mapItems release];
-        [geocodeError release];
-        [request release];
-        return NULL;
       } else if (mapItems.count > 0) {
         NSDictionary *address = pcPlaceMapItemAddress(mapItems.firstObject, @"apple_mapkit_reverse");
+        ok = YES;
         if (address != nil) {
           result[@"address"] = address;
         }
       } else {
         pcPlaceSetError(errorOut, @"Apple reverse geocode returned no map items");
-        [mapItems release];
-        [geocodeError release];
-        [request release];
-        return NULL;
       }
       [mapItems release];
       [geocodeError release];
       [request release];
+      if (!ok) return NULL;
     } else
 #endif
     {
@@ -250,44 +229,35 @@ char *photoscrawl_place_context_json(const char *requestJSON, char **errorOut) {
         geocodeError = [error retain];
         geocodeDone = YES;
       }];
+      BOOL ok = NO;
       if (!pcPlaceWait(&geocodeDone, 20.0)) {
         [geocoder cancelGeocode];
         pcPlaceSetError(errorOut, @"Apple reverse geocode timed out");
-        [placemarks release];
-        [geocodeError release];
-        [geocoder release];
-        return NULL;
       } else if (geocodeError != nil) {
         pcPlaceSetError(errorOut, [NSString stringWithFormat:@"Apple reverse geocode failed: %@", geocodeError.localizedDescription]);
-        [placemarks release];
-        [geocodeError release];
-        [geocoder release];
-        return NULL;
       } else if (placemarks.count > 0) {
         CLPlacemark *placemark = placemarks.firstObject;
         NSDictionary *address = pcPlaceAddress(placemark, @"apple_corelocation_reverse");
+        ok = YES;
         if (address != nil) {
           result[@"address"] = address;
         }
       } else {
         pcPlaceSetError(errorOut, @"Apple reverse geocode returned no placemarks");
-        [placemarks release];
-        [geocodeError release];
-        [geocoder release];
-        return NULL;
       }
       [placemarks release];
       [geocodeError release];
       [geocoder release];
+      if (!ok) return NULL;
 #pragma clang diagnostic pop
     }
 
-    if (@available(macOS 11.0, *)) {
+    {
       __block MKLocalSearchResponse *searchResponse = nil;
       __block NSError *searchError = nil;
       __block BOOL searchDone = NO;
-      MKLocalPointsOfInterestRequest *poiRequest = [[MKLocalPointsOfInterestRequest alloc] initWithCenterCoordinate:origin.coordinate radius:radius];
-      MKLocalSearch *search = [[MKLocalSearch alloc] initWithPointsOfInterestRequest:poiRequest];
+      MKLocalPointsOfInterestRequest *poiRequest = [[[MKLocalPointsOfInterestRequest alloc] initWithCenterCoordinate:origin.coordinate radius:radius] autorelease];
+      MKLocalSearch *search = [[[MKLocalSearch alloc] initWithPointsOfInterestRequest:poiRequest] autorelease];
       [search startWithCompletionHandler:^(MKLocalSearchResponse * _Nullable response, NSError * _Nullable error) {
         searchResponse = [response retain];
         searchError = [error retain];
@@ -320,11 +290,7 @@ char *photoscrawl_place_context_json(const char *requestJSON, char **errorOut) {
       }
       [searchResponse release];
       [searchError release];
-    } else {
-      pcPlaceSetError(errorOut, @"Apple nearby POI search requires macOS 11 or newer");
-      return NULL;
     }
-
     if (candidates.count > 0) {
       result[@"poi_candidates"] = candidates;
     }

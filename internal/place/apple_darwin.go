@@ -19,10 +19,8 @@ import (
 )
 
 func applePlaceContext(ctx context.Context, input Input, radius float64) (Result, error) {
-	select {
-	case <-ctx.Done():
-		return Result{}, ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()

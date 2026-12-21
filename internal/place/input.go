@@ -47,33 +47,29 @@ func parseInput(raw map[string]any) Input {
 		TakenAt:        firstString(raw, "taken_at", "takenAt", "creation_date", "creationDate"),
 		AccuracyMeters: firstFloat(raw, "accuracy_meters", "accuracyMeters", "horizontal_accuracy", "horizontalAccuracy"),
 	}
-	if location, ok := objectValue(raw, "location"); ok {
-		input.Location = coordinateFrom(location)
-		if input.AccuracyMeters == 0 {
-			input.AccuracyMeters = firstFloat(location, "accuracy_meters", "accuracyMeters", "horizontal_accuracy", "horizontalAccuracy")
-		}
-	}
-	if asset, ok := objectValue(raw, "asset"); ok {
+	input.setLocation(raw)
+	if asset, ok := raw["asset"].(map[string]any); ok {
 		if input.AssetID == "" {
 			input.AssetID = firstString(asset, "local_identifier", "localIdentifier", "asset_id", "assetID")
 		}
 		if input.TakenAt == "" {
 			input.TakenAt = firstString(asset, "creation_date", "creationDate", "taken_at", "takenAt")
 		}
-		if location, ok := objectValue(asset, "location"); ok {
-			input.Location = coordinateFrom(location)
-			if input.AccuracyMeters == 0 {
-				input.AccuracyMeters = firstFloat(location, "accuracy_meters", "accuracyMeters", "horizontal_accuracy", "horizontalAccuracy")
-			}
-		}
+		input.setLocation(asset)
 	}
-	if input.Location.Latitude == 0 && input.Location.Longitude == 0 {
-		input.Location = Coordinate{
-			Latitude:  firstFloat(raw, "latitude", "lat"),
-			Longitude: firstFloat(raw, "longitude", "lon", "lng"),
-		}
+	if input.Location == (Coordinate{}) {
+		input.Location = coordinateFrom(raw)
 	}
 	return input
+}
+
+func (input *Input) setLocation(raw map[string]any) {
+	if location, ok := raw["location"].(map[string]any); ok {
+		input.Location = coordinateFrom(location)
+		if input.AccuracyMeters == 0 {
+			input.AccuracyMeters = firstFloat(location, "accuracy_meters", "accuracyMeters", "horizontal_accuracy", "horizontalAccuracy")
+		}
+	}
 }
 
 func validateInput(input Input) error {
@@ -100,15 +96,6 @@ func coordinateFrom(raw map[string]any) Coordinate {
 		Latitude:  firstFloat(raw, "latitude", "lat"),
 		Longitude: firstFloat(raw, "longitude", "lon", "lng"),
 	}
-}
-
-func objectValue(raw map[string]any, key string) (map[string]any, bool) {
-	value, ok := raw[key]
-	if !ok {
-		return nil, false
-	}
-	object, ok := value.(map[string]any)
-	return object, ok
 }
 
 func firstString(raw map[string]any, keys ...string) string {

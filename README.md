@@ -1,23 +1,14 @@
 # photoscrawl
 
-Local-first Apple Photos crawler for the OpenClaw crawl-family ecosystem.
+Search and rank your Apple Photos library from a local `photos.sqlite` archive.
+Each result links to source metadata or observations so you can check why a
+photo matched. The archive indexes your library without backing up originals.
 
-`photoscrawl` builds a `photos.sqlite` archive from a user's Photos library. The
-goal is not photo backup. The goal is to help users understand their own library:
-where photos were taken, when they were taken, what is visible, which
-documents/screenshots/receipts exist, which assets belong together, and what
-evidence supports each result.
-
-## Principles
-
-- Go product code only.
-- Use `github.com/openclaw/crawlkit` for shared crawler mechanics.
-- Local-first by default; no cloud model calls unless the user explicitly selects
-  assets or derivatives to send.
-- Read-only Photos access. Never write back to Photos.
-- Snapshot before crawling live library state.
-- Metadata for all assets, local classification for high-signal coverage.
-- Store observations and evidence, not final people/trip/place truth.
+`crawl` reads Photos metadata, indexes files already on this Mac and leaves
+Photos unchanged. `import-apple` reads private snapshots of Apple's databases.
+Classification uses local metadata rules by default. Review the network and
+privacy implications below before requesting iCloud downloads, place lookups
+or remote model evaluations.
 
 ## Installation
 
@@ -423,12 +414,13 @@ Timeline uses the same archive schema checks as other queries and excludes
 retained asset tombstones even when their classification queue rows are absent.
 
 `place-context` enriches one asset's own latitude/longitude/accuracy/time into
-address hierarchy and candidate nearby POIs. Apple's network-backed
-CoreLocation reverse geocoder is the required step. MapKit POI search is
-optional venue evidence: no POI found is recorded as `poi_status: "none"`,
-while real provider errors still fail. Text output is a compact deterministic
-place card; `--json` returns provider evidence. Apple address areas of interest
-are rendered as map context, not as POIs.
+an address hierarchy and nearby points of interest (POIs). On a cache miss
+this sends coordinates to Apple for reverse geocoding and MapKit search.
+Builds using the macOS 26 SDK or newer use MapKit for reverse geocoding on
+macOS 26 and later. Other builds use CoreLocation. An empty POI search records
+`poi_status: "none"`. Provider errors fail the command. Text output shows a
+place card with areas of interest under map context. Use `--json` for provider
+evidence.
 
 Cached place evidence is shared by coordinates, accuracy, and search radius.
 Each response retains the current request's asset, image, and capture time while
@@ -486,68 +478,5 @@ manifest flush and close succeed. Evidence write failures or cancellation stop
 the run before a new summary is written; provider failures remain recorded eval
 results and contribute to `model_calls_failed`.
 
-## Current Useful Output
-
-Today the POC sees useful source facts and optional local multimodal observations:
-
-- asset timing, media type, dimensions, favorite/hidden state, timezone, and
-  burst metadata;
-- resource type, UTI, filename, local/remote availability, iCloud download need,
-  and resource hash when already local;
-- regular, shared, and smart album membership, album folder paths, and raw GPS
-  observations with evidence refs;
-- Apple Photos captions, keywords, detected text, scene labels, activities,
-  venues, people, camera/source clues, and media categories imported from the
-  local Photos search index;
-- metadata-only observations for media type, local content availability,
-  geometry, burst membership, resource UTI/type, and weak
-  screenshot/document/receipt candidates from filenames, albums, and metadata;
-- optional local model observations from local images or explicitly downloaded
-  temporary previews, plus normalized terms for search and later clustering;
-- quality observations for model failures such as prompt leakage;
-- status coverage counts for GPS, observations, local resources, remote
-  resources, classification queue state, and observation types;
-- search/timeline/open/evidence/neighbors JSON that points every claim back to source
-  rows or evidence ids.
-
-It does not create durable identities, trips, places, relationships, embeddings,
-or global clusters yet.
-
-## Why This Shape
-
-This is a local-first personal media index:
-
-- typed local objects;
-- provenance on every derived claim;
-- entity and link resolution as explainable pipelines;
-- graph traversal and timelines as first-class query shapes;
-- clusters and trips as later hypotheses, not v1 truth;
-- user-owned local archive with no sharing or hidden scoring by default.
-
-Photos are useful because a saved image usually records something the user cared
-about: a place, person, document, trip, purchase, home, event, hobby, meal,
-screenshot, or drone flight. The crawler's job is to preserve that context
-without pretending GPS, face labels, or classifier labels are perfect facts.
-
-## v1 Scope
-
-Build `photos.sqlite` with:
-
-- assets and resource metadata from Apple Photos;
-- local original-download queue with bounded cache/ringbuffer;
-- GPS observations as raw coordinates only;
-- album membership;
-- file/resource hashes when originals are available;
-- Vision/Core ML observations: labels, OCR, faces, barcodes, screenshot/document
-  markers, quality/similarity signals where useful;
-- evidence refs for every observation;
-- JSON status/search/timeline/open/neighbors/evidence commands.
-
-Out of scope for v1:
-
-- durable person identity;
-- durable trip/place/event truth;
-- relationship inference;
-- global photo clustering;
-- cloud classification by default;
-- Photos writeback.
+For the source adapters, evidence model and limits of inferred labels, see
+[Architecture](docs/architecture.md).

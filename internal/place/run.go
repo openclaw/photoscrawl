@@ -51,9 +51,6 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if result.POITotal == 0 {
-		result.POITotal = len(result.POICandidates)
-	}
 	result.POICandidates = rankedCandidates(result.POICandidates)
 
 	data, err := json.MarshalIndent(result, "", "  ")
@@ -123,10 +120,7 @@ func validateComplete(result Result) error {
 	if result.Address == nil {
 		return errors.New("Apple place context incomplete: missing reverse-geocoded address")
 	}
-	if err := validatePOIStatus(result.POIStatus); err != nil {
-		return err
-	}
-	return nil
+	return validatePOIStatus(result.POIStatus)
 }
 
 func poiStatus(result Result) string {

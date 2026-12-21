@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -261,5 +262,21 @@ func TestBackfillRejectsIncompleteMappedOutput(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, "identities.json")); !os.IsNotExist(err) {
 		t.Fatalf("ledger published for incomplete evidence: %v", err)
+	}
+}
+
+func TestBackfillOpensLiteralArchiveName(t *testing.T) {
+	dbPath, _, original := backfillIdentityFixture(t, 2)
+	name := "copy?mode=rw#archive.sqlite"
+	t.Chdir(filepath.Dir(dbPath))
+	if err := os.Rename(dbPath, name); err != nil {
+		t.Fatal(err)
+	}
+	keys, count, err := loadBackfillKeys(t.Context(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 || !slices.Equal(original, keys) {
+		t.Fatalf("literal archive returned %d assets and keys %+v", count, keys)
 	}
 }

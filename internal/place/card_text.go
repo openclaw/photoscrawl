@@ -7,16 +7,6 @@ import (
 	"unicode"
 )
 
-func lowValueMapFeature(kind string) bool {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "", "house", "building", "apartment building", "bench", "parking", "telephone",
-		"waste basket", "atm", "drinking water", "guidepost", "shop":
-		return true
-	default:
-		return false
-	}
-}
-
 func unnamedMapKindUseful(kind string) bool {
 	switch kind {
 	case "trail", "road", "bridge", "tunnel", "viewpoint", "beach", "cliff", "cave",
@@ -300,13 +290,4 @@ func tokenSetKey(value string) string {
 	words := strings.Fields(value)
 	sort.Strings(words)
 	return strings.Join(words, " ")
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }

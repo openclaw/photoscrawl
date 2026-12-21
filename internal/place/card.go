@@ -47,7 +47,7 @@ func writeAddress(b *strings.Builder, address *Address, area []AreaLevel) {
 }
 
 func writeMapFeatures(b *strings.Builder, result Result) {
-	status := firstNonEmpty(result.POIStatus, poiStatus(result))
+	status := strings.TrimSpace(poiStatus(result))
 	noPOIs := status == POIStatusNone
 	addressText := strings.Join(compactStrings([]string{
 		displayAddress(result.Address),
@@ -59,18 +59,13 @@ func writeMapFeatures(b *strings.Builder, result Result) {
 	}
 	b.WriteString("Map context:\n")
 	for _, feature := range features {
-		detail := compactStrings([]string{feature.Kind, feature.Relation, distanceLabel(feature.DistanceM)})
-		if len(detail) > 0 {
-			fmt.Fprintf(b, "- %s (%s)\n", feature.Name, strings.Join(detail, ", "))
-		} else {
-			fmt.Fprintf(b, "- %s\n", feature.Name)
-		}
+		writeCardItem(b, feature.Name, feature.Kind, feature.Relation, distanceLabel(feature.DistanceM))
 	}
 	b.WriteString("\n")
 }
 
 func writePOIs(b *strings.Builder, result Result) {
-	status := firstNonEmpty(result.POIStatus, poiStatus(result))
+	status := strings.TrimSpace(poiStatus(result))
 	if status == POIStatusProviderError {
 		return
 	}
@@ -87,14 +82,16 @@ func writePOIs(b *strings.Builder, result Result) {
 		return
 	}
 	for _, candidate := range candidates {
-		label := strings.TrimSpace(candidate.Name)
-		detail := compactStrings([]string{displayPOICategory(candidate), distanceLabel(candidate.DistanceM)})
-		if len(detail) > 0 {
-			fmt.Fprintf(b, "- %s (%s)\n", label, strings.Join(detail, ", "))
-		} else {
-			fmt.Fprintf(b, "- %s\n", label)
-		}
+		writeCardItem(b, strings.TrimSpace(candidate.Name), displayPOICategory(candidate), distanceLabel(candidate.DistanceM))
 	}
+}
+
+func writeCardItem(b *strings.Builder, label string, fields ...string) {
+	fmt.Fprintf(b, "- %s", label)
+	if detail := compactStrings(fields); len(detail) != 0 {
+		fmt.Fprintf(b, " (%s)", strings.Join(detail, ", "))
+	}
+	b.WriteByte('\n')
 }
 
 type cardMapFeature struct {
@@ -158,28 +155,19 @@ func usefulMapFeatures(features []MapFeature, noPOIs bool, addressArea string) [
 func mapFeatureRank(feature MapFeature) int {
 	kind := normalizeMapKind(feature.Kind)
 	name := strings.TrimSpace(feature.Name)
-	switch {
-	case name != "" && kind != "area":
-		return 0
-	case kind == "area":
+	if kind == "area" {
 		return 1
-	case name != "":
-		return 2
-	default:
-		return 3
 	}
+	if name == "" {
+		return 2
+	}
+	return 0
 }
 
 func normalizeMapFeature(feature MapFeature, noPOIs bool) (cardMapFeature, bool) {
 	name := cleanFeatureName(feature.Name)
 	kind := normalizeMapKind(feature.Kind)
 	if lowValueMapName(name) {
-		return cardMapFeature{}, false
-	}
-	if kind == "" && name == "" {
-		return cardMapFeature{}, false
-	}
-	if kind == "" && name != "" && !noPOIs {
 		return cardMapFeature{}, false
 	}
 	if name == "" {
@@ -189,7 +177,7 @@ func normalizeMapFeature(feature MapFeature, noPOIs bool) (cardMapFeature, bool)
 		name = kind
 		kind = ""
 	}
-	if !noPOIs && lowValueMapFeature(kind) {
+	if !noPOIs && kind == "" {
 		return cardMapFeature{}, false
 	}
 	if strings.EqualFold(name, kind) {
@@ -212,7 +200,7 @@ func usefulPOIs(candidates []POICandidate) []POICandidate {
 	for _, candidate := range candidates {
 		name := strings.TrimSpace(candidate.Name)
 		category := displayPOICategory(candidate)
-		if name == "" || !usefulPOI(candidate) {
+		if name == "" || !usefulPOI(strings.ToLower(name), category) {
 			continue
 		}
 		key := poiStem(name, category)
@@ -232,16 +220,8 @@ func usefulPOIs(candidates []POICandidate) []POICandidate {
 	return out
 }
 
-func usefulPOI(candidate POICandidate) bool {
-	category := displayPOICategory(candidate)
-	name := strings.ToLower(strings.TrimSpace(candidate.Name))
-	if lowValuePOIName(name) {
-		return false
-	}
-	if category == "" {
-		return relevantPOIName(name)
-	}
-	return usefulPOICategory(category) || relevantPOIName(name)
+func usefulPOI(name, category string) bool {
+	return !lowValuePOIName(name) && (usefulPOICategory(category) || relevantPOIName(name))
 }
 
 func relevantPOIName(name string) bool {
@@ -270,8 +250,6 @@ func maxPOIsForCategory(category string) int {
 	switch category {
 	case "hotel", "public transport":
 		return 1
-	case "restaurant", "cafe":
-		return 2
 	case "":
 		return maxCardPOIs
 	default:
@@ -280,17 +258,10 @@ func maxPOIsForCategory(category string) int {
 }
 
 func displayPOICategory(candidate POICandidate) string {
-	category := shortCategory(candidate.Category)
-	inferred := inferredPOICategory(candidate.Name)
-	switch category {
-	case "", "parking", "store", "shop", "atm":
-		return inferred
-	default:
-		if usefulPOICategory(category) {
-			return category
-		}
-		return inferred
+	if category := shortCategory(candidate.Category); usefulPOICategory(category) {
+		return category
 	}
+	return inferredPOICategory(candidate.Name)
 }
 
 func inferredPOICategory(name string) string {
