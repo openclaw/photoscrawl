@@ -297,3 +297,45 @@ func TestModelUploadPartialResultKeepsFailure(t *testing.T) {
 		t.Fatal("partial upload must report safe counts and exit with the original error")
 	}
 }
+
+func TestScopeValidationBeforeArchiveAccess(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, tc := range []struct{ command, options string }{
+		{"init", "db"}, {"status", "db"}, {"crawl", "library provider db"}, {"import-apple", "library"},
+		{"find", "person from to place query media rank exclude-ids-file"},
+		{"rank", "person from to place query media rank exclude-ids-file ids-file group"},
+		{"classify", "reservation local-model local-model-api local-model-url"},
+		{"plan-model-upload", "ids-file model endpoint output"},
+		{"execute-model-upload", "manifest manifest-sha256 token-env token-file"},
+		{"reserve-classification", "ids-file output"}, {"release-classification", "reservation"},
+		{"junk", "kind older-than exclude-ids-file"}, {"forgotten", "from to exclude-ids-file"},
+		{"similar", "id exclude-ids-file"}, {"sheet", "ids-file files-file"}, {"share-check", "ids-file exclude-ids-file"},
+		{"timeline", "from to"}, {"search", "query"}, {"open", "id"}, {"evidence", "row-id"}, {"neighbors", "id"}, {"export", "id output"},
+		{"place-card", "input"}, {"place-context", "input"}, {place.RawContextCommand, "input"}, {"place-backfill", "out"},
+		{"eval-card", "library out cache-dir prompt models ollama-url sample"},
+	} {
+		for name := range strings.FieldsSeq(tc.options) {
+			for _, values := range [][]string{nil, {""}, {" \t "}, {"--json"}} {
+				args := append([]string{tc.command, "--" + name}, values...)
+				err := run(t.Context(), args)
+				if !output.IsUsage(err) || !strings.Contains(err.Error(), name) {
+					t.Fatalf("%q: %v", args, err)
+				}
+			}
+		}
+	}
+	for _, args := range [][]string{{"find", "--person=Alex", "--person="}, {"classify", "--reservation=", "--reservation=cohort"}, {"eval-card", "--models=, ,"}} {
+		if err := run(t.Context(), args); !output.IsUsage(err) {
+			t.Fatalf("%q: %v", args, err)
+		}
+	}
+}
+
+func TestAllCommandHelp(t *testing.T) {
+	_, commands, _ := strings.Cut(usage().Error(), "<")
+	for command := range strings.SplitSeq(strings.TrimSuffix(commands, ">"), "|") {
+		if err := run(t.Context(), []string{command, "--help"}); err != nil {
+			t.Fatalf("%s: %v", command, err)
+		}
+	}
+}

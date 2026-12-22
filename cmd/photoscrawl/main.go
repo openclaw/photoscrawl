@@ -50,11 +50,27 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
+	err := dispatch(ctx, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
+	return err
+}
+
+func dispatch(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return usage()
 	}
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "-v") {
 		return writeVersion(os.Stdout)
+	}
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Fprintln(os.Stdout, usage())
+		return nil
+	}
+	if len(args) == 2 && args[0] == "version" && (args[1] == "--help" || args[1] == "-h") {
+		fmt.Fprintln(os.Stdout, "Usage: photoscrawl version")
+		return nil
 	}
 	paths, err := archive.DefaultPaths()
 	if err != nil {
@@ -279,6 +295,14 @@ func run(ctx context.Context, args []string) error {
 		fs.SetOutput(io.Discard)
 		format, err := fs.parse(args[1:], true)
 		if err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fs.SetOutput(os.Stdout)
+				fs.Usage()
+				return nil
+			}
+			if _, ok := errors.AsType[missingValue](err); ok {
+				return err
+			}
 			fs.SetOutput(os.Stderr)
 			fs.PrintDefaults()
 			return output.UsageError{Err: errors.New("invalid execute-model-upload flags")}
@@ -460,7 +484,7 @@ func run(ctx context.Context, args []string) error {
 		fs.SetOutput(os.Stderr)
 		inputPath := fs.String("input", "-", "JSON place input path, or stdin")
 		radius := fs.Float64("radius", 150, "nearby POI search radius in meters")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return output.UsageError{Err: err}
 		}
 		result, err := place.RunRaw(ctx, place.RawOptions{
@@ -475,7 +499,7 @@ func run(ctx context.Context, args []string) error {
 		fs := flag.NewFlagSet("place-card", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
 		inputPath := fs.String("input", "-", "JSON place-context result path, or stdin")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return output.UsageError{Err: err}
 		}
 		result, err := place.LoadResult(*inputPath)
@@ -587,7 +611,7 @@ func writeVersion(w io.Writer) error {
 
 func splitList(value string) []string {
 	out := []string{}
-	for _, part := range strings.Split(value, ",") {
+	for part := range strings.SplitSeq(value, ",") {
 		part = strings.TrimSpace(part)
 		if part != "" {
 			out = append(out, part)
