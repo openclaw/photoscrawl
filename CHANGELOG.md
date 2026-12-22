@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.7.1 - 2026-12-22
+
+**Highlights:** An empty `--place` filter could select the whole archive, and an empty `--reservation` ran the ordinary classification queue. Both now fail before photoscrawl reads or changes the archive or queue.
+
+In 0.7.0, neither mistake could trigger a remote upload. `find` only read the archive. With `--local-model`, `classify` could send unintended images to a model on the same Mac over loopback. Remote uploads required a separate `execute-model-upload` command with a reviewed plan, its SHA-256 digest and fresh `--allow-model-upload` consent.
+
 - Reject blank or missing filters, database paths and reservation options before reading or changing an unintended archive or queue. Root and command help now exit successfully.
 
 ## 0.7.0 - 2026-12-22
