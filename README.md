@@ -345,29 +345,41 @@ Network-backed stores are rejected before content reads. Linux proof builds
 allow ext, XFS, Btrfs, tmpfs and ramfs; other filesystems fail closed.
 On macOS, only ownership-enforcing APFS/HFS volumes are supported and extended
 ACLs are rejected.
-The owner-only file binds the archive file identity, exact endpoint and model,
-and each selected asset's
-source library, classification fingerprint, resource kind/path, size and SHA-256.
-It records a fixed upload/skipped/unavailable disposition for every selected ID;
-unknown or ambiguous IDs and duplicate aliases fail. Hidden, deleted and non-image
-assets are skipped. Only already-local JPEG/PNG regular files up to 16 MiB and
-16 megapixels that decode successfully are candidates; missing, malformed and
-unsupported files stay unavailable. Assets without a classification-input
-fingerprint also stay unavailable. The selection is limited to 1,000 IDs and
-the preview expires after one hour. Existing output files
-are never replaced. Keep the selection and manifest outside the repository.
+
+The owner-only version 2 preview binds the archive file identity, exact endpoint
+and model, source library, classification fingerprint and resource kind and path.
+It records the size and SHA-256 of both the local file (`image_bytes`,
+`image_sha256`) and the exact image prepared for upload (`upload_bytes`,
+`upload_sha256`). Every selected ID gets a fixed upload, skipped or unavailable
+disposition. Unknown or ambiguous IDs and duplicate aliases fail.
+Hidden, deleted and non-image assets are skipped. Only local JPEG and
+PNG files up to 16 MiB and 16 megapixels that can be parsed, stripped
+and decoded are candidates.
+Missing, malformed and unsupported files (including WebP) stay unavailable.
+Assets without a classification-input fingerprint also stay unavailable.
+The selection is limited to 1,000 IDs and the preview expires after one hour.
+Existing output files are never replaced. Keep the selection and manifest
+outside the repository.
 The preview reports counts, the destination host, manifest path, expiry and
 `manifest_sha256`. Review the private file before proceeding. Check the model,
-HTTPS endpoint and every resource marked `upload`. The remote host will receive
-those **entire files, including any embedded location or other metadata**,
-with the model ID and observation prompt. A selected file can be an original.
-Choose a host you trust with all of that information.
+HTTPS endpoint and every resource marked `upload`.
+
+Before sending, photoscrawl removes embedded photo metadata, including GPS,
+XMP, IPTC, text, comments and JPEG thumbnails or trailing images. It preserves
+the compressed pixels and colour information, including ICC profiles. These
+profiles can identify a device or profile author. For JPEG it keeps only the
+orientation tag in EXIF when needed. For animated PNGs it sends only the
+default image. The local file stays unchanged.
+
+**Visible content such as street signs, faces and addresses still reaches the
+host**, along with the model ID and observation prompt. Choose a host you
+trust with that information.
 
 **Remote upload is off by default.** The preview stays `executable: false`.
 Only `execute-model-upload` accepts it, with its exact SHA-256 from the preview
 and fresh `--allow-model-upload` consent on every invocation. Replace the
 placeholder below with the digest you reviewed. Use the same archive for both
-commands. Regenerate previews made before archive identity was recorded.
+commands. Regenerate any version 1 preview before uploading.
 Supply the **name** of an environment variable holding your bearer
 token, or use `--token-file` with an owner-only local regular file (mode 0600,
 up to 8 KiB) outside synced folders. Never put the token in the URL or command.
@@ -377,22 +389,23 @@ photoscrawl execute-model-upload --manifest "$HOME/photoscrawl-private/upload-pl
 ```
 
 The command prints the destination host to stderr before sending. It checks
-the entire selection first, then verifies each upload again and sends exactly
-the checked bytes. Changed plans, dispositions, archive identities, fingerprints
-or resources require a new preview. Skipped and unavailable entries never
-become uploads. There are no downloads, probes, redirects, ambient proxies,
-automatic retries or fallbacks. Each HTTPS request is limited to 22 MiB after
-encoding and each response to 1 MiB. If the service reports a model ID, it
-must match the planned ID exactly. Only complete, non-refused responses
+the entire selection first, then repeats metadata removal and checks both
+digests and sizes before each request. Changed plans, dispositions, archive
+identities, fingerprints or resources require a new preview. Skipped and
+unavailable entries never become uploads. There are no downloads, probes,
+redirects, ambient proxies, automatic retries or fallbacks. Each HTTPS
+request is limited to 22 MiB after encoding and each response to 1 MiB.
+If the service reports a model ID, it must match the planned ID exactly.
+Only complete, non-refused responses
 matching the observation prompt's schema and passing prompt-echo checks are
 saved as classifications.
 
 Execution stops at the first error. Once a request has been attempted, it
 reports aggregate counts even on failure. The first image may already have
 been sent even if authentication fails. Repeating the command sends the
-selected images again. The private archive records each
-attempt and resource digest, including failed attempts with safe status or
-category only. Pending and failed requests leave transmission unconfirmed.
+selected images again. The private archive records both sizes and digests
+for each attempt. Failed requests retain only safe status or category details.
+Pending and failed requests leave transmission unconfirmed.
 Treat those files as potentially disclosed.
 Successful evidence and searchable observations are separate for each endpoint
 and model. The local classifier, its settings and its queue stay independent.

@@ -20,6 +20,7 @@ import (
 	"time"
 )
 
+const uploadPlanVersion = 2
 const uploadPlanMaxImageBytes = 16 << 20
 
 // UploadPlan is a preview, not an authorization or an executable upload ticket.
@@ -48,6 +49,8 @@ type UploadPlanAsset struct {
 	ResourcePath     string `json:"resource_path,omitempty"`
 	ImageBytes       int64  `json:"image_bytes,omitempty"`
 	ImageSHA256      string `json:"image_sha256,omitempty"`
+	UploadBytes      int64  `json:"upload_bytes,omitempty"`
+	UploadSHA256     string `json:"upload_sha256,omitempty"`
 	MediaType        string `json:"media_type,omitempty"`
 }
 
@@ -116,7 +119,7 @@ func PlanModelUpload(ctx context.Context, paths Paths, opts UploadPlanOptions) (
 	if opts.Now != nil {
 		now = opts.Now().UTC()
 	}
-	plan := UploadPlan{Version: 1, Database: filename, DatabaseIdentity: identity, Model: model, Endpoint: endpoint, CreatedAt: now, ExpiresAt: now.Add(time.Hour), Assets: make([]UploadPlanAsset, 0, len(ids))}
+	plan := UploadPlan{Version: uploadPlanVersion, Database: filename, DatabaseIdentity: identity, Model: model, Endpoint: endpoint, CreatedAt: now, ExpiresAt: now.Add(time.Hour), Assets: make([]UploadPlanAsset, 0, len(ids))}
 	seen := map[string]bool{}
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
@@ -318,8 +321,12 @@ func inspectUploadResource(asset UploadPlanAsset, resource classifyResource) (pl
 		return asset, nil, errors.New("image changed during planning")
 	}
 	asset.MediaType = http.DetectContentType(data)
+	var strip func([]byte) []byte
 	switch asset.MediaType {
-	case "image/jpeg", "image/png":
+	case "image/jpeg":
+		strip = stripUploadJPEG
+	case "image/png":
+		strip = stripUploadPNG
 	default:
 		asset.Disposition = "unavailable"
 		asset.Reason = "unsupported_image_format"
@@ -331,16 +338,28 @@ func inspectUploadResource(asset UploadPlanAsset, resource classifyResource) (pl
 		asset.Reason = "invalid_or_oversized_image"
 		return asset, nil, nil
 	}
-	if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
+	upload := strip(data)
+	if len(upload) == 0 || len(upload) > uploadPlanMaxImageBytes {
 		asset.Disposition = "unavailable"
 		asset.Reason = "invalid_image"
 		return asset, nil, nil
 	}
-	sum := sha256.Sum256(data)
-	asset.ImageSHA256 = hex.EncodeToString(sum[:])
+	if _, _, err := image.Decode(bytes.NewReader(upload)); err != nil {
+		asset.Disposition = "unavailable"
+		asset.Reason = "invalid_image"
+		return asset, nil, nil
+	}
+	asset.ImageSHA256 = uploadDigest(data)
 	asset.ImageBytes = int64(len(data))
+	asset.UploadSHA256 = uploadDigest(upload)
+	asset.UploadBytes = int64(len(upload))
 	asset.Disposition = "upload"
-	return asset, data, nil
+	return asset, upload, nil
+}
+
+func uploadDigest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 func readUploadSelection(path string) ([]string, error) {
