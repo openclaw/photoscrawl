@@ -24,14 +24,15 @@ const uploadPlanMaxImageBytes = 16 << 20
 
 // UploadPlan is a preview, not an authorization or an executable upload ticket.
 type UploadPlan struct {
-	Version    int               `json:"version"`
-	Executable bool              `json:"executable"`
-	Database   string            `json:"database"`
-	Model      string            `json:"model"`
-	Endpoint   string            `json:"endpoint"`
-	CreatedAt  time.Time         `json:"created_at"`
-	ExpiresAt  time.Time         `json:"expires_at"`
-	Assets     []UploadPlanAsset `json:"assets"`
+	Version          int               `json:"version"`
+	Executable       bool              `json:"executable"`
+	Database         string            `json:"database"`
+	DatabaseIdentity string            `json:"database_identity"`
+	Model            string            `json:"model"`
+	Endpoint         string            `json:"endpoint"`
+	CreatedAt        time.Time         `json:"created_at"`
+	ExpiresAt        time.Time         `json:"expires_at"`
+	Assets           []UploadPlanAsset `json:"assets"`
 }
 
 type UploadPlanAsset struct {
@@ -56,11 +57,13 @@ type UploadPlanOptions struct {
 }
 
 type UploadPlanResult struct {
-	Manifest    string    `json:"manifest"`
-	Upload      int       `json:"upload"`
-	Skipped     int       `json:"skipped"`
-	Unavailable int       `json:"unavailable"`
-	ExpiresAt   time.Time `json:"expires_at"`
+	Manifest       string    `json:"manifest"`
+	ManifestSHA256 string    `json:"manifest_sha256"`
+	Host           string    `json:"host"`
+	Upload         int       `json:"upload"`
+	Skipped        int       `json:"skipped"`
+	Unavailable    int       `json:"unavailable"`
+	ExpiresAt      time.Time `json:"expires_at"`
 }
 
 func PlanModelUpload(ctx context.Context, paths Paths, opts UploadPlanOptions) (result UploadPlanResult, returnErr error) {
@@ -74,7 +77,7 @@ func PlanModelUpload(ctx context.Context, paths Paths, opts UploadPlanOptions) (
 		return UploadPlanResult{}, errors.New("--ids-file and --output are required")
 	}
 	model := strings.TrimSpace(opts.Model)
-	if model == "" || len(model) > 256 || strings.ContainsAny(model, "\r\n\x00") {
+	if !validUploadModel(model) {
 		return UploadPlanResult{}, errors.New("an explicit model ID is required (up to 256 bytes)")
 	}
 	endpoint, err := plannedUploadEndpoint(opts.Endpoint)
@@ -95,6 +98,10 @@ func PlanModelUpload(ctx context.Context, paths Paths, opts UploadPlanOptions) (
 	if err := verifyLocalPath(filename); err != nil {
 		return UploadPlanResult{}, err
 	}
+	identity, err := uploadArchiveIdentity(filename)
+	if err != nil {
+		return UploadPlanResult{}, err
+	}
 	db, err := openArchiveReadOnly(ctx, filename)
 	if err != nil {
 		return UploadPlanResult{}, err
@@ -109,13 +116,13 @@ func PlanModelUpload(ctx context.Context, paths Paths, opts UploadPlanOptions) (
 	if opts.Now != nil {
 		now = opts.Now().UTC()
 	}
-	plan := UploadPlan{Version: 1, Database: filename, Model: model, Endpoint: endpoint, CreatedAt: now, ExpiresAt: now.Add(time.Hour), Assets: make([]UploadPlanAsset, 0, len(ids))}
+	plan := UploadPlan{Version: 1, Database: filename, DatabaseIdentity: identity, Model: model, Endpoint: endpoint, CreatedAt: now, ExpiresAt: now.Add(time.Hour), Assets: make([]UploadPlanAsset, 0, len(ids))}
 	seen := map[string]bool{}
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return UploadPlanResult{}, err
 		}
-		asset, err := planUploadAsset(ctx, tx, id)
+		asset, _, err := planUploadAsset(ctx, tx, id)
 		if err != nil {
 			return UploadPlanResult{}, err
 		}
@@ -124,6 +131,9 @@ func PlanModelUpload(ctx context.Context, paths Paths, opts UploadPlanOptions) (
 		}
 		seen[asset.AssetID] = true
 		plan.Assets = append(plan.Assets, asset)
+	}
+	if !plan.sameArchive() {
+		return UploadPlanResult{}, errors.New("archive changed during planning")
 	}
 	output, err := filepath.Abs(opts.Output)
 	if err != nil {
@@ -134,7 +144,8 @@ func PlanModelUpload(ctx context.Context, paths Paths, opts UploadPlanOptions) (
 		return UploadPlanResult{}, err
 	}
 	defer cleanup()
-	encoder := json.NewEncoder(file)
+	digest := sha256.New()
+	encoder := json.NewEncoder(io.MultiWriter(file, digest))
 	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(plan); err != nil {
 		return UploadPlanResult{}, err
@@ -148,7 +159,8 @@ func PlanModelUpload(ctx context.Context, paths Paths, opts UploadPlanOptions) (
 	if err := publish(); err != nil {
 		return UploadPlanResult{}, err
 	}
-	result = UploadPlanResult{Manifest: output, ExpiresAt: plan.ExpiresAt}
+	destination, _ := url.Parse(endpoint)
+	result = UploadPlanResult{Manifest: output, ManifestSHA256: hex.EncodeToString(digest.Sum(nil)), Host: destination.Host, ExpiresAt: plan.ExpiresAt}
 	for _, asset := range plan.Assets {
 		switch asset.Disposition {
 		case "upload":
@@ -162,13 +174,27 @@ func PlanModelUpload(ctx context.Context, paths Paths, opts UploadPlanOptions) (
 	return result, nil
 }
 
+func (plan UploadPlan) sameArchive() bool {
+	identity, err := uploadArchiveIdentity(plan.Database)
+	return err == nil && identity == plan.DatabaseIdentity
+}
+
+func validUploadModel(model string) bool {
+	return model != "" && model == strings.TrimSpace(model) && len(model) <= 256 && !strings.ContainsAny(model, "\r\n\x00")
+}
+
 func plannedUploadEndpoint(raw string) (string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
 		return "", errors.New("invalid remote endpoint")
 	}
-	if parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.Opaque != "" {
+	if parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || strings.Contains(raw, "#") || parsed.Opaque != "" || strings.Contains(parsed.Host, "%") {
 		return "", errors.New("remote endpoint must be HTTPS without credentials, query or fragment")
+	}
+	for _, r := range parsed.Host {
+		if r < '!' || r > '~' {
+			return "", errors.New("use an ASCII or punycode endpoint host")
+		}
 	}
 	escapedPath := strings.TrimRight(parsed.EscapedPath(), "/")
 	if !strings.HasSuffix(escapedPath, "/chat/completions") {
@@ -185,7 +211,7 @@ func plannedUploadEndpoint(raw string) (string, error) {
 	return parsed.String(), nil
 }
 
-func planUploadAsset(ctx context.Context, db *sql.Tx, id string) (UploadPlanAsset, error) {
+func planUploadAsset(ctx context.Context, db *sql.Tx, id string) (UploadPlanAsset, []byte, error) {
 	var asset UploadPlanAsset
 	asset.RequestedID = id
 	var media string
@@ -193,59 +219,59 @@ func planUploadAsset(ctx context.Context, db *sql.Tx, id string) (UploadPlanAsse
 	var deleted sql.NullString
 	rows, err := db.QueryContext(ctx, `select a.id,a.local_identifier,a.source_library_id,a.media_type,a.hidden,a.deleted_at,coalesce(q.input_fingerprint,'') from asset a left join classification_queue q on q.asset_id=a.id where a.id=? or a.local_identifier=?`, id, id)
 	if err != nil {
-		return asset, err
+		return asset, nil, err
 	}
 	count := 0
 	for rows.Next() {
 		count++
 		if err = rows.Scan(&asset.AssetID, &asset.LocalIdentifier, &asset.SourceLibraryID, &media, &hidden, &deleted, &asset.InputFingerprint); err != nil {
 			rows.Close()
-			return asset, err
+			return asset, nil, err
 		}
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return asset, err
+		return asset, nil, err
 	}
 	if count != 1 {
-		return asset, errors.New("each selected ID must resolve to exactly one asset")
+		return asset, nil, errors.New("each selected ID must resolve to exactly one asset")
 	}
 	if deleted.Valid || hidden || media != "image" {
 		asset.Disposition = "skipped"
 		asset.Reason = "deleted_hidden_or_non_image"
-		return asset, nil
+		return asset, nil, nil
 	}
 	if strings.TrimSpace(asset.InputFingerprint) == "" {
 		asset.Disposition = "unavailable"
 		asset.Reason = "missing_classification_fingerprint"
-		return asset, nil
+		return asset, nil, nil
 	}
 	resources, err := loadClassifyResources(ctx, db, asset.AssetID)
 	if err != nil {
-		return asset, err
+		return asset, nil, err
 	}
 	for _, resource := range resources {
 		if resource.LocalPath == "" {
 			continue
 		}
-		candidate, err := inspectUploadResource(asset, resource)
+		candidate, data, err := inspectUploadResource(asset, resource)
 		if err != nil {
-			return asset, err
+			return asset, nil, err
 		}
 		if candidate.Disposition == "upload" {
-			return candidate, nil
+			return candidate, data, nil
 		}
 	}
 	asset.Disposition = "unavailable"
 	asset.Reason = "no_supported_local_image"
-	return asset, nil
+	return asset, nil, nil
 }
 
-func inspectUploadResource(asset UploadPlanAsset, resource classifyResource) (planned UploadPlanAsset, returnErr error) {
+func inspectUploadResource(asset UploadPlanAsset, resource classifyResource) (planned UploadPlanAsset, imageData []byte, returnErr error) {
 	restore, err := localResourceGuard()
 	if err != nil {
-		return asset, err
+		return asset, nil, err
 	}
 	defer func() { returnErr = errors.Join(returnErr, restore()) }()
 
@@ -253,7 +279,7 @@ func inspectUploadResource(asset UploadPlanAsset, resource classifyResource) (pl
 	if err := verifyLocalPath(path); err != nil {
 		asset.Disposition = "unavailable"
 		asset.Reason = "not_local_storage"
-		return asset, nil
+		return asset, nil, nil
 	}
 	asset.ResourceID = resource.ID
 	asset.ResourceKind = resource.ResourceType
@@ -262,34 +288,34 @@ func inspectUploadResource(asset UploadPlanAsset, resource classifyResource) (pl
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > uploadPlanMaxImageBytes {
 		asset.Disposition = "unavailable"
 		asset.Reason = "not_a_bounded_regular_image"
-		return asset, nil
+		return asset, nil, nil
 	}
 	file, err := os.Open(path)
 	if err != nil {
 		asset.Disposition = "unavailable"
 		asset.Reason = "image_unreadable"
-		return asset, nil
+		return asset, nil, nil
 	}
 	defer file.Close()
 	if err := verifyLocalFile(file); err != nil {
 		asset.Disposition = "unavailable"
 		asset.Reason = "not_local_storage"
-		return asset, nil
+		return asset, nil, nil
 	}
 	opened, err := file.Stat()
 	if err != nil || !os.SameFile(info, opened) {
-		return asset, errors.New("image identity changed during planning")
+		return asset, nil, errors.New("image identity changed during planning")
 	}
 	data, err := io.ReadAll(io.LimitReader(file, uploadPlanMaxImageBytes+1))
 	if err != nil {
 		asset.Disposition = "unavailable"
 		asset.Reason = "image_unreadable"
-		return asset, nil
+		return asset, nil, nil
 	}
 	after, err := file.Stat()
 	current, pathErr := os.Lstat(path)
 	if err != nil || pathErr != nil || !os.SameFile(info, current) || int64(len(data)) != info.Size() || !after.ModTime().Equal(info.ModTime()) || len(data) > uploadPlanMaxImageBytes {
-		return asset, errors.New("image changed during planning")
+		return asset, nil, errors.New("image changed during planning")
 	}
 	asset.MediaType = http.DetectContentType(data)
 	switch asset.MediaType {
@@ -297,24 +323,24 @@ func inspectUploadResource(asset UploadPlanAsset, resource classifyResource) (pl
 	default:
 		asset.Disposition = "unavailable"
 		asset.Reason = "unsupported_image_format"
-		return asset, nil
+		return asset, nil, nil
 	}
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || config.Width <= 0 || config.Height <= 0 || int64(config.Width) > 16777216/int64(config.Height) {
 		asset.Disposition = "unavailable"
 		asset.Reason = "invalid_or_oversized_image"
-		return asset, nil
+		return asset, nil, nil
 	}
 	if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
 		asset.Disposition = "unavailable"
 		asset.Reason = "invalid_image"
-		return asset, nil
+		return asset, nil, nil
 	}
 	sum := sha256.Sum256(data)
 	asset.ImageSHA256 = hex.EncodeToString(sum[:])
 	asset.ImageBytes = int64(len(data))
 	asset.Disposition = "upload"
-	return asset, nil
+	return asset, data, nil
 }
 
 func readUploadSelection(path string) ([]string, error) {

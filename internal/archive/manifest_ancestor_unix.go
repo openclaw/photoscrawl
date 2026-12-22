@@ -39,3 +39,15 @@ func verifyManifestAncestors(path string) error {
 		path = parent
 	}
 }
+
+func uploadArchiveIdentity(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() {
+		return "", fmt.Errorf("upload plans require a regular archive file")
+	}
+	return fmt.Sprintf("%d:%d", stat.Dev, stat.Ino), nil
+}

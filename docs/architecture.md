@@ -53,9 +53,21 @@ model. The archive keeps model observations with a model ID, prompt version,
 evidence reference and normalized terms. Labels remain candidates. Native
 Vision/Core ML OCR, barcode detection and face embeddings are future work.
 
-`plan-model-upload` writes a private selection preview. Version 1 cannot
-authorize or execute an upload. The separate `eval-card` harness can send
-rendered images and metadata to an explicitly configured provider.
+`plan-model-upload` writes a private version-1 preview without contacting the
+host. Only `execute-model-upload` can send its files, with a matching preview
+digest, fresh upload consent and a named environment or protected file token.
+It revalidates all bindings and posts the exact checked image buffer to the
+planned HTTPS endpoint. It bypasses proxies and never follows redirects.
+
+Each attempted image has a private `model_run` entry before network I/O.
+The HTTP write callback is recorded independently of classification. It can
+precede a failed flush. A completed write with a valid response records
+transmission. Otherwise the archive keeps the resource identity and leaves
+delivery unconfirmed.
+Only validated completions for still-current inputs replace observations and
+search terms for that endpoint and model. Remote work never claims or updates
+the local queue. The separate `eval-card` harness can send rendered images and
+metadata to an explicitly configured provider.
 
 ## Location and identity
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Classify explicitly reviewed images through an authenticated HTTPS OpenAI-compatible endpoint with fresh consent for each upload and separate evidence per endpoint. Local classification stays unchanged. Thanks @yashiels.
+
 - Wait seven days before Dependabot proposes new Go module and GitHub Actions versions.
 
 ## 0.6.1 - 2026-12-21
