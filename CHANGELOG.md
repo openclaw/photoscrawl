@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reject blank or missing filters, database paths and reservation options before reading or changing an unintended archive or queue. Root and command help now exit successfully.
+
 ## 0.7.0 - 2026-12-22
 
 **Highlights:** Remote classification is off by default. When you opt in, photoscrawl removes embedded GPS and XMP metadata before sending selected images. Visible content remains.

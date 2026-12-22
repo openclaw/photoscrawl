@@ -22,6 +22,11 @@ extract `photoscrawl`, and place it on your `PATH`.
 photoscrawl --version
 ```
 
+Use `photoscrawl <command> --help` to list options. Omit optional filters to
+use their defaults. Explicit empty or whitespace-only selections, paths and
+model options are errors, including repeated options. Use `--query=--word`
+for a literal value that looks like another flag.
+
 ## Development
 
 Building from source requires Go 1.27.0 or later and the macOS SDK. The preferred
