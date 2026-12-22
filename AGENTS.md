@@ -25,6 +25,13 @@ without uploading private media by default.
   interface.
 - Do not add Swift, Python, Node, shell pipelines, or ad-hoc scripts to the
   product path.
+- Omit explanatory source comments by default. Use clear names and code to
+  express intent. Test important invariants such as archive path handling with
+  a synthetic Photos library.
+- When removing comments, preserve documentation, licenses, legal notices,
+  shebangs and machine-readable directives, including compiler, build, lint,
+  type and coverage annotations. Keep cgo preambles and build constraints
+  intact. Remove blank lines and trailing spaces left by the deleted comments.
 - Tests must not touch the live Photos library. Use temp SQLite files and small
   synthetic fixtures only.
 - Boy Scout rule: every touched path should be simpler, more consistent, or
