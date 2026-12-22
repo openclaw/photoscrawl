@@ -268,6 +268,23 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		return output.Write(os.Stdout, format, "upload_plan", result)
+	case "execute-model-upload":
+		fs := newCommandFlags("execute-model-upload", &paths)
+		opts := archive.ModelUploadOptions{Notice: os.Stderr}
+		fs.StringVar(&opts.Manifest, "manifest", "", "private plan-model-upload preview")
+		fs.StringVar(&opts.ManifestSHA256, "manifest-sha256", "", "SHA-256 from the reviewed preview")
+		fs.StringVar(&opts.TokenEnv, "token-env", "", "name of the environment variable holding the bearer token")
+		fs.StringVar(&opts.TokenFile, "token-file", "", "owner-private local bearer token file")
+		fs.BoolVar(&opts.AllowModelUpload, "allow-model-upload", false, "send the reviewed images to the planned HTTPS host this time")
+		fs.SetOutput(io.Discard)
+		format, err := fs.parse(args[1:], true)
+		if err != nil {
+			fs.SetOutput(os.Stderr)
+			fs.PrintDefaults()
+			return output.UsageError{Err: errors.New("invalid execute-model-upload flags")}
+		}
+		result, err := archive.ExecuteModelUpload(ctx, paths, opts)
+		return writeModelUploadResult(os.Stdout, format, result, err)
 	case "reserve-classification":
 		fs := newCommandFlags("reserve-classification", &paths)
 		ids := fs.String("ids-file", "", "explicit failed asset IDs")
@@ -528,8 +545,15 @@ func run(ctx context.Context, args []string) error {
 	}
 }
 
+func writeModelUploadResult(w io.Writer, format output.Format, result archive.ModelUploadResult, uploadErr error) error {
+	if uploadErr != nil && result.Attempted == 0 {
+		return uploadErr
+	}
+	return errors.Join(uploadErr, output.Write(w, format, "model_upload", result))
+}
+
 func usage() error {
-	return output.UsageError{Err: errors.New("usage: photoscrawl [--version] <version|metadata|init|status|crawl|import-apple|plan-model-upload|reserve-classification|release-classification|classify|search|people|find|rank|junk|sheet|similar|forgotten|share-check|timeline|open|export|neighbors|evidence|place-context|place-context-raw|place-card|place-backfill|eval-card>")}
+	return output.UsageError{Err: errors.New("usage: photoscrawl [--version] <version|metadata|init|status|crawl|import-apple|plan-model-upload|execute-model-upload|reserve-classification|release-classification|classify|search|people|find|rank|junk|sheet|similar|forgotten|share-check|timeline|open|export|neighbors|evidence|place-context|place-context-raw|place-card|place-backfill|eval-card>")}
 }
 
 func findFlags(fs *commandFlags) *archive.FindOptions {

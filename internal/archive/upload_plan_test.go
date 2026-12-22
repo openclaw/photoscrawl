@@ -181,7 +181,7 @@ func TestUploadSelectionBoundsAndResourceFallback(t *testing.T) {
 	}
 	t.Run("unsupported resource", func(t *testing.T) {
 		requirePrivateManifestStorage(t)
-		asset, err := inspectUploadResource(UploadPlanAsset{}, classifyResource{ID: "webp-resource", LocalPath: good})
+		asset, _, err := inspectUploadResource(UploadPlanAsset{}, classifyResource{ID: "webp-resource", LocalPath: good})
 		if err != nil || asset.Disposition != "unavailable" {
 			t.Fatalf("webp=%+v %v", asset, err)
 		}

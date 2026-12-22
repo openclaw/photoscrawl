@@ -8,7 +8,7 @@ photo matched. The archive indexes your library without backing up originals.
 Photos unchanged. `import-apple` reads private snapshots of Apple's databases.
 Classification uses local metadata rules by default. Review the network and
 privacy implications below before requesting iCloud downloads, place lookups
-or remote model evaluations.
+or remote model uploads and evaluations.
 
 ## Installation
 
@@ -345,7 +345,8 @@ Network-backed stores are rejected before content reads. Linux proof builds
 allow ext, XFS, Btrfs, tmpfs and ramfs; other filesystems fail closed.
 On macOS, only ownership-enforcing APFS/HFS volumes are supported and extended
 ACLs are rejected.
-The new owner-only file binds the exact endpoint/model and each selected asset's
+The owner-only file binds the archive file identity, exact endpoint and model,
+and each selected asset's
 source library, classification fingerprint, resource kind/path, size and SHA-256.
 It records a fixed upload/skipped/unavailable disposition for every selected ID;
 unknown or ambiguous IDs and duplicate aliases fail. Hidden, deleted and non-image
@@ -355,16 +356,46 @@ unsupported files stay unavailable. Assets without a classification-input
 fingerprint also stay unavailable. The selection is limited to 1,000 IDs and
 the preview expires after one hour. Existing output files
 are never replaced. Keep the selection and manifest outside the repository.
-CLI output contains counts and the manifest path, not asset details.
+The preview reports counts, the destination host, manifest path, expiry and
+`manifest_sha256`. Review the private file before proceeding. Check the model,
+HTTPS endpoint and every resource marked `upload`. The remote host will receive
+those **entire files, including any embedded location or other metadata**,
+with the model ID and observation prompt. A selected file can be an original.
+Choose a host you trust with all of that information.
 
-This first step is **not upload consent**: the version-1 manifest has
-`executable: false`, and no command accepts it for transmission. Direct remote
-classification remains disabled. A later execution contract must require this
-manifest plus explicit per-invocation consent, revalidate all bindings, read a
-bearer token only from a named environment variable or protected file, disable
-ambient proxies and redirects, bound request/response sizes, and preserve
-endpoint-scoped evidence with no unsuccessful provider prose. No unavailable
-entry may be promoted automatically and no media may be sent while planning.
+**Remote upload is off by default.** The preview stays `executable: false`.
+Only `execute-model-upload` accepts it, with its exact SHA-256 from the preview
+and fresh `--allow-model-upload` consent on every invocation. Replace the
+placeholder below with the digest you reviewed. Use the same archive for both
+commands. Regenerate previews made before archive identity was recorded.
+Supply the **name** of an environment variable holding your bearer
+token, or use `--token-file` with an owner-only local regular file (mode 0600,
+up to 8 KiB) outside synced folders. Never put the token in the URL or command.
+
+```sh
+photoscrawl execute-model-upload --manifest "$HOME/photoscrawl-private/upload-plan.json" --manifest-sha256 REVIEWED_SHA256 --token-env MODEL_GATEWAY_TOKEN --allow-model-upload --json
+```
+
+The command prints the destination host to stderr before sending. It checks
+the entire selection first, then verifies each upload again and sends exactly
+the checked bytes. Changed plans, dispositions, archive identities, fingerprints
+or resources require a new preview. Skipped and unavailable entries never
+become uploads. There are no downloads, probes, redirects, ambient proxies,
+automatic retries or fallbacks. Each HTTPS request is limited to 22 MiB after
+encoding and each response to 1 MiB. If the service reports a model ID, it
+must match the planned ID exactly. Only complete, non-refused responses
+matching the observation prompt's schema and passing prompt-echo checks are
+saved as classifications.
+
+Execution stops at the first error. Once a request has been attempted, it
+reports aggregate counts even on failure. The first image may already have
+been sent even if authentication fails. Repeating the command sends the
+selected images again. The private archive records each
+attempt and resource digest, including failed attempts with safe status or
+category only. Pending and failed requests leave transmission unconfirmed.
+Treat those files as potentially disclosed.
+Successful evidence and searchable observations are separate for each endpoint
+and model. The local classifier, its settings and its queue stay independent.
 
 Reserved recovery is opt-in and uses the existing archive schema:
 

@@ -265,3 +265,35 @@ func TestClassifyCompletionFlagOverridesInvalidEnvironment(t *testing.T) {
 		t.Fatalf("flag did not override environment: %v", err)
 	}
 }
+
+func TestExecuteModelUploadFlags(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "untouched.sqlite")
+	for _, extra := range [][]string{
+		{"--all"}, {"--local-model", "example"}, {"--allow-icloud-downloads"},
+		{"--token=synthetic-invalid-argument"}, {"--allow-model-upload=synthetic-invalid-argument"},
+		{"--format", "synthetic-invalid-argument"}, {"--token-env", "SYNTHETIC_KEY", "unexpected"},
+	} {
+		err := run(t.Context(), append([]string{"execute-model-upload", "--db", db}, extra...))
+		if !output.IsUsage(err) || strings.Contains(err.Error(), "synthetic-invalid-argument") {
+			t.Fatal("expected a safe usage error")
+		}
+	}
+	err := run(t.Context(), []string{"execute-model-upload", "--db", db, "--json", "--manifest", "missing", "--token-env", "SYNTHETIC_KEY"})
+	if err == nil || !strings.Contains(err.Error(), "--allow-model-upload") {
+		t.Fatal("expected explicit consent error")
+	}
+	if _, err := os.Stat(db); !os.IsNotExist(err) {
+		t.Fatal("invalid or unconsented command opened archive")
+	}
+}
+
+func TestModelUploadPartialResultKeepsFailure(t *testing.T) {
+	var out bytes.Buffer
+	failed := errors.New("remote model HTTP 401")
+	result := archive.ModelUploadResult{Attempted: 2, Classified: 1}
+	err := writeModelUploadResult(&out, output.JSON, result, failed)
+	var reported archive.ModelUploadResult
+	if !errors.Is(err, failed) || json.Unmarshal(out.Bytes(), &reported) != nil || reported != result || strings.Contains(out.String(), failed.Error()) {
+		t.Fatal("partial upload must report safe counts and exit with the original error")
+	}
+}
