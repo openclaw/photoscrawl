@@ -227,6 +227,9 @@ func TestRemoteModelUploadFailsClosed(t *testing.T) {
 			p.CreatedAt = p.CreatedAt.Add(time.Hour)
 			p.ExpiresAt = p.ExpiresAt.Add(time.Hour)
 		},
+		"version one":   func(p *UploadPlan) { p.Version = 1 },
+		"upload size":   func(p *UploadPlan) { p.Assets[1].UploadBytes++ },
+		"upload digest": func(p *UploadPlan) { p.Assets[1].UploadSHA256 = "changed" },
 		"wrong archive": func(p *UploadPlan) { p.Database += ".other" },
 		"executable":    func(p *UploadPlan) { p.Executable = true },
 		"duplicate":     func(p *UploadPlan) { p.Assets = append(p.Assets, p.Assets[0]) },

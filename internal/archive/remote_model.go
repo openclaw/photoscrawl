@@ -37,6 +37,9 @@ func remoteRequest(ctx context.Context, plan UploadPlan, asset UploadPlanAsset, 
 	if len(data) == 0 || len(data) > uploadPlanMaxImageBytes {
 		return nil, errors.New("image outside remote size limit")
 	}
+	if int64(len(data)) != asset.UploadBytes || uploadDigest(data) != asset.UploadSHA256 {
+		return nil, errors.New("image does not match reviewed upload bytes")
+	}
 	payload := openAIChatCompletionRequest{
 		Model: plan.Model,
 		Messages: []openAIChatMessage{{

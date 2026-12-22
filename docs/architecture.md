@@ -53,11 +53,18 @@ model. The archive keeps model observations with a model ID, prompt version,
 evidence reference and normalized terms. Labels remain candidates. Native
 Vision/Core ML OCR, barcode detection and face embeddings are future work.
 
-`plan-model-upload` writes a private version-1 preview without contacting the
-host. Only `execute-model-upload` can send its files, with a matching preview
-digest, fresh upload consent and a named environment or protected file token.
-It revalidates all bindings and posts the exact checked image buffer to the
-planned HTTPS endpoint. It bypasses proxies and never follows redirects.
+`plan-model-upload` writes a private version 2 preview without contacting the
+host. Planning and execution use the same pure Go JPEG and PNG parsers.
+They strip photo metadata in memory, preserve compressed pixels and colour
+profiles, and rebuild JPEG EXIF only for non-default orientation. Both the
+source and upload sizes and SHA-256 digests are bound to the preview and
+recorded in the private archive. Unparseable images stay unavailable.
+
+Only `execute-model-upload` can send the prepared bytes, with a matching
+preview digest, fresh upload consent and a named environment or protected
+file token. It revalidates both byte sequences and posts the checked upload
+buffer to the planned HTTPS endpoint. Visible details such as street signs
+remain. It bypasses proxies and never follows redirects.
 
 Each attempted image has a private `model_run` entry before network I/O.
 The HTTP write callback is recorded independently of classification. It can

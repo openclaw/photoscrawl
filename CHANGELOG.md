@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Classify explicitly reviewed images through an authenticated HTTPS OpenAI-compatible endpoint with fresh consent for each upload and separate evidence per endpoint. Local classification stays unchanged. Thanks @yashiels.
+- Classify reviewed images through an authenticated HTTPS OpenAI-compatible endpoint with fresh consent and separate evidence per endpoint. Uploads strip embedded photo metadata without re-encoding pixels. Visible details such as street signs still reach the host. Local classification stays unchanged. Thanks @yashiels.
 
 - Wait seven days before Dependabot proposes new Go module and GitHub Actions versions.
 

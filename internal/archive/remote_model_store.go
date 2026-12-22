@@ -20,6 +20,7 @@ func (result *ModelUploadResult) uploadOne(ctx context.Context, db *sql.DB, plan
 		"asset_id": asset.AssetID, "source_library_id": asset.SourceLibraryID, "input_fingerprint": asset.InputFingerprint,
 		"resource_id": asset.ResourceID, "resource_kind": asset.ResourceKind, "media_type": asset.MediaType,
 		"image_bytes": asset.ImageBytes, "image_sha256": asset.ImageSHA256,
+		"upload_bytes": asset.UploadBytes, "upload_sha256": asset.UploadSHA256,
 		"outcome": "pending", "cloud_transmitted": nil,
 	}
 	pending, err := jsonText(metadata)
@@ -71,7 +72,8 @@ values (?,?,?,?,?,'',1,?)`, runID, source, plan.Model, localModelPromptVersion, 
 	if callErr == nil && report != nil && report.Err == nil {
 		metadata["image_transmitted"] = true
 		metadata["cloud_transmitted"] = true
-		metadata["transmitted_image_bytes"] = asset.ImageBytes
+		metadata["transmitted_image_bytes"] = asset.UploadBytes
+		metadata["transmitted_image_sha256"] = asset.UploadSHA256
 	} else if callErr == nil {
 		completion = remoteCompletion{status: completion.status, outcome: "unconfirmed_write"}
 		callErr = errors.New("could not confirm complete request write")

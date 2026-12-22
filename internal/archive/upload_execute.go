@@ -99,7 +99,7 @@ func executeModelUpload(ctx context.Context, paths Paths, opts ModelUploadOption
 	if opts.Notice == nil {
 		return result, errors.New("missing remote destination notice")
 	}
-	if _, err := fmt.Fprintf(opts.Notice, "Remote model upload to %s will send the selected image files, including any embedded metadata.\n", endpoint.Host); err != nil {
+	if _, err := fmt.Fprintf(opts.Notice, "Sending images to %s after removing embedded photo metadata. Visible details such as street signs and retained ICC colour profiles, which can identify devices or authors, still reach the host.\n", endpoint.Host); err != nil {
 		return result, errors.New("could not display remote destination")
 	}
 	for _, asset := range plan.Assets {
@@ -127,8 +127,8 @@ func loadUploadPlan(database string, opts ModelUploadOptions) (UploadPlan, error
 		return plan, errors.New("invalid upload plan")
 	}
 	canonical, err := json.MarshalIndent(plan, "", "  ")
-	if err != nil || !bytes.Equal(data, append(canonical, '\n')) || plan.Version != 1 || plan.Executable || len(plan.Assets) == 0 || len(plan.Assets) > 1000 {
-		return plan, errors.New("expected an unmodified version 1 upload preview")
+	if err != nil || !bytes.Equal(data, append(canonical, '\n')) || plan.Version != uploadPlanVersion || plan.Executable || len(plan.Assets) == 0 || len(plan.Assets) > 1000 {
+		return plan, errors.New("expected an unmodified version 2 upload preview; plan again")
 	}
 	filename, err := archiveFilename(database)
 	if err != nil || filename != plan.Database || verifyLocalPath(filename) != nil || !plan.sameArchive() {
