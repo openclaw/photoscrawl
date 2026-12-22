@@ -2,7 +2,15 @@
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-22
+
+**Highlights:** Remote classification is off by default. When you opt in, photoscrawl removes embedded GPS and XMP metadata before sending selected images. Visible content remains.
+
 - Classify reviewed images through an authenticated HTTPS OpenAI-compatible endpoint with fresh consent and separate evidence per endpoint. Uploads strip embedded photo metadata without re-encoding pixels. Visible details such as street signs still reach the host. Local classification stays unchanged. Thanks @yashiels.
+
+- Every run requires a reviewed `plan-model-upload` plan, its SHA-256 digest and fresh `--allow-model-upload` consent with `execute-model-upload`. Regenerate previews made with 0.6.1. No live provider has been tested.
+
+- Only valid local JPEG and PNG images up to 16 MiB and 16,777,216 pixels each are eligible. Other formats, oversized files and images that cannot be safely stripped and decoded are skipped and never sent. Colour profiles and necessary JPEG orientation are preserved.
 
 - Wait seven days before Dependabot proposes new Go module and GitHub Actions versions.
 

@@ -353,7 +353,7 @@ It records the size and SHA-256 of both the local file (`image_bytes`,
 `upload_sha256`). Every selected ID gets a fixed upload, skipped or unavailable
 disposition. Unknown or ambiguous IDs and duplicate aliases fail.
 Hidden, deleted and non-image assets are skipped. Only local JPEG and
-PNG files up to 16 MiB and 16 megapixels that can be parsed, stripped
+PNG files up to 16 MiB and 16,777,216 pixels that can be parsed, stripped
 and decoded are candidates.
 Missing, malformed and unsupported files (including WebP) stay unavailable.
 Assets without a classification-input fingerprint also stay unavailable.
